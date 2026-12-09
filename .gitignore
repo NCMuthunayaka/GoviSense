@@ -1,5 +1,6 @@
 data/raw/*
 data/interim/*
+data/database/*
 !data/**/.gitkeep
 models_store/*
 !models_store/.gitkeep
@@ -9,5 +10,20 @@ __pycache__/
 .venv/
 node_modules/
 frontend/dist/
+**/build/
+**/android/app/build/
+**/.gradle/
+**/.dart_tool/
+*.apk
+*.so
 .DS_Store
 .vscode/
+*.egg-info/
+*.db
+*.sqlite3
+*.sqlite*
+!data/database/db.sql
+govisense_pgdata/
+
+# Local Flutter SDK path alias (Windows native asset tooling)
+.local-flutter/
