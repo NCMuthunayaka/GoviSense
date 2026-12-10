@@ -1,5 +1,6 @@
 import 'transport_policy.dart';
 import '../../features/auth/data/auth_repository.dart';
+import '../monitoring/monitoring_service.dart';
 
 import 'package:dio/dio.dart';
 
@@ -18,8 +19,8 @@ class ApiClient {
                   'Accept': 'application/json',
                   'Content-Type': 'application/json',
                 },
-                connectTimeout: const Duration(seconds: 5),
-                receiveTimeout: const Duration(seconds: 5),
+                connectTimeout: const Duration(seconds: 8),
+                receiveTimeout: const Duration(seconds: 10),
               ),
             ),
       );
@@ -42,45 +43,124 @@ class ApiClient {
     },
   );
 
-  Future<Response<T>> get<T>(
-    String path, {
-    Map<String, dynamic>? queryParameters,
-  }) async {
+  Future<Response<T>> _executeWithRefresh<T>(
+    String method,
+    String path,
+    Future<Response<T>> Function() requestFn,
+  ) async {
+    final sw = Stopwatch()..start();
     try {
-      return await _dio.get<T>(
-        path,
-        queryParameters: queryParameters,
-        options: _authOptions,
+      final response = await requestFn();
+      sw.stop();
+      MonitoringService.instance.recordApiMetric(
+        path: path,
+        method: method,
+        durationMs: sw.elapsedMilliseconds,
+        statusCode: response.statusCode,
       );
+      return response;
     } on DioException catch (error) {
       if (error.response?.statusCode == 401) {
+        final refreshed = await AuthRepository.instance.refreshSession();
+        if (refreshed) {
+          try {
+            final retried = await requestFn();
+            sw.stop();
+            MonitoringService.instance.recordApiMetric(
+              path: path,
+              method: method,
+              durationMs: sw.elapsedMilliseconds,
+              statusCode: retried.statusCode,
+            );
+            return retried;
+          } on DioException catch (retryError) {
+            sw.stop();
+            MonitoringService.instance.recordApiMetric(
+              path: path,
+              method: method,
+              durationMs: sw.elapsedMilliseconds,
+              statusCode: retryError.response?.statusCode,
+              errorMessage: retryError.message,
+            );
+            if (retryError.response?.statusCode == 401) {
+              await AuthRepository.instance.logout();
+            }
+            throw ApiRequestException(
+              retryError.message ?? 'The request could not be completed.',
+            );
+          }
+        }
         await AuthRepository.instance.logout();
       }
+      sw.stop();
+      MonitoringService.instance.recordApiMetric(
+        path: path,
+        method: method,
+        durationMs: sw.elapsedMilliseconds,
+        statusCode: error.response?.statusCode,
+        errorMessage: error.message,
+      );
       throw ApiRequestException(
         error.message ?? 'The request could not be completed.',
       );
     }
   }
 
+  Future<Response<T>> get<T>(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+  }) => _executeWithRefresh(
+    'GET',
+    path,
+    () => _dio.get<T>(
+      path,
+      queryParameters: queryParameters,
+      options: _authOptions,
+    ),
+  );
+
   Future<Response<T>> post<T>(
     String path, {
     dynamic data,
     Map<String, dynamic>? queryParameters,
-  }) async {
-    try {
-      return await _dio.post<T>(
-        path,
-        data: data,
-        queryParameters: queryParameters,
-        options: _authOptions,
-      );
-    } on DioException catch (error) {
-      if (error.response?.statusCode == 401) {
-        await AuthRepository.instance.logout();
-      }
-      throw ApiRequestException(
-        error.message ?? 'The request could not be completed.',
-      );
-    }
-  }
+  }) => _executeWithRefresh(
+    'POST',
+    path,
+    () => _dio.post<T>(
+      path,
+      data: data,
+      queryParameters: queryParameters,
+      options: _authOptions,
+    ),
+  );
+
+  Future<Response<T>> put<T>(
+    String path, {
+    dynamic data,
+    Map<String, dynamic>? queryParameters,
+  }) => _executeWithRefresh(
+    'PUT',
+    path,
+    () => _dio.put<T>(
+      path,
+      data: data,
+      queryParameters: queryParameters,
+      options: _authOptions,
+    ),
+  );
+
+  Future<Response<T>> delete<T>(
+    String path, {
+    dynamic data,
+    Map<String, dynamic>? queryParameters,
+  }) => _executeWithRefresh(
+    'DELETE',
+    path,
+    () => _dio.delete<T>(
+      path,
+      data: data,
+      queryParameters: queryParameters,
+      options: _authOptions,
+    ),
+  );
 }

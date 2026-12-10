@@ -15,6 +15,9 @@ class PlantingReport {
     required this.timestamp,
     this.receiptHash = '',
     this.status = 'pending',
+    this.syncState = 'saved_locally',
+    this.lastError,
+    this.retryCount = 0,
     String? clientId,
     this.plannedAreaHa,
     this.actualAreaHa,
@@ -41,6 +44,10 @@ class PlantingReport {
   final String timestamp;
   final String receiptHash;
   final String status;
+  /// Exact reconciliation state: 'saved_locally' | 'sending' | 'verified' | 'failed'
+  final String syncState;
+  final String? lastError;
+  final int retryCount;
   bool get hasVerifiedReceipt =>
       status == 'verified' &&
       RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(receiptHash) &&
@@ -60,6 +67,8 @@ class PlantingReport {
     id: receipt.reportId,
     receiptHash: receipt.hash,
     status: 'verified',
+    syncState: 'verified',
+    clearError: true,
   );
 
   // Day 6 Closed-Loop Telemetry fields from farmer_app
@@ -90,6 +99,10 @@ class PlantingReport {
     String? timestamp,
     String? receiptHash,
     String? status,
+    String? syncState,
+    String? lastError,
+    bool clearError = false,
+    int? retryCount,
     double? plannedAreaHa,
     double? actualAreaHa,
     double? harvestOutcomeMt,
@@ -115,6 +128,9 @@ class PlantingReport {
       timestamp: timestamp ?? this.timestamp,
       receiptHash: receiptHash ?? this.receiptHash,
       status: status ?? this.status,
+      syncState: syncState ?? this.syncState,
+      lastError: clearError ? null : (lastError ?? this.lastError),
+      retryCount: retryCount ?? this.retryCount,
       plannedAreaHa: plannedAreaHa ?? this.plannedAreaHa,
       actualAreaHa: actualAreaHa ?? this.actualAreaHa,
       harvestOutcomeMt: harvestOutcomeMt ?? this.harvestOutcomeMt,
@@ -124,6 +140,84 @@ class PlantingReport {
       pseudonymousId: pseudonymousId ?? this.pseudonymousId,
       season: season ?? this.season,
       notes: notes ?? this.notes,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'client_id': clientId,
+    'id': id,
+    'crop_id': cropId,
+    'crop_name_en': cropNameEn,
+    'crop_name_si': cropNameSi,
+    'crop_name_ta': cropNameTa,
+    'district': district,
+    'area_acres': areaAcres,
+    'planting_date': plantingDate,
+    'irrigation_type': irrigationType,
+    'seed_source': seedSource,
+    'timestamp': timestamp,
+    'receipt_hash': receiptHash,
+    'status': status,
+    'sync_state': syncState,
+    'last_error': lastError,
+    'retry_count': retryCount,
+    'planned_area_ha': plannedAreaHa,
+    'actual_area_ha': actualAreaHa,
+    'harvest_outcome_mt': harvestOutcomeMt,
+    'sale_price_rs_kg': salePriceRsKg,
+    'sale_channel': saleChannel,
+    'consent_given': consentGiven,
+    'pseudonymous_id': pseudonymousId,
+    'season': season,
+    'notes': notes,
+  };
+
+  factory PlantingReport.fromJson(Map<String, dynamic> json) {
+    final rid = (json['id'] ?? json['report_id'])?.toString() ?? '';
+    final hash = json['receipt_hash']?.toString() ?? '';
+    final verified =
+        (json['status'] == 'verified' ||
+            (rid.startsWith('REP-') &&
+                RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(hash))) &&
+        rid.isNotEmpty;
+    final actualHa = (json['actual_area_ha'] as num?)?.toDouble();
+    final plannedHa = (json['planned_area_ha'] as num?)?.toDouble();
+    final acres =
+        (json['area_acres'] as num?)?.toDouble() ??
+        ((actualHa ?? plannedHa ?? 0.0) / 0.404686);
+    final rawCrop = json['crop_id']?.toString() ?? '';
+    return PlantingReport(
+      clientId: json['client_id']?.toString() ?? (rid.isNotEmpty ? rid : 'LOCAL-RESTORED'),
+      id: rid,
+      cropId: rawCrop,
+      cropNameEn: json['crop_name_en']?.toString() ?? rawCrop,
+      cropNameSi: json['crop_name_si']?.toString() ?? rawCrop,
+      cropNameTa: json['crop_name_ta']?.toString() ?? rawCrop,
+      district: json['district']?.toString() ?? 'Anuradhapura',
+      areaAcres: double.parse(acres.toStringAsFixed(2)),
+      plantingDate: json['planting_date']?.toString() ?? '',
+      irrigationType:
+          (json['irrigation_type'] ?? json['irrigation_code'])?.toString() ??
+          'irrigated',
+      seedSource: json['seed_source']?.toString() ?? 'Certified DOA Seed',
+      timestamp:
+          (json['timestamp'] ?? json['submitted_at'])?.toString() ?? '',
+      receiptHash: hash,
+      status: verified ? 'verified' : (json['status']?.toString() ?? 'pending'),
+      syncState:
+          json['sync_state']?.toString() ??
+          (verified ? 'verified' : 'saved_locally'),
+      lastError: json['last_error']?.toString(),
+      retryCount: (json['retry_count'] as num?)?.toInt() ?? 0,
+      plannedAreaHa: plannedHa,
+      actualAreaHa: actualHa,
+      harvestOutcomeMt: (json['harvest_outcome_mt'] as num?)?.toDouble(),
+      salePriceRsKg: (json['sale_price_rs_kg'] as num?)?.toDouble(),
+      saleChannel: json['sale_channel']?.toString(),
+      consentGiven: json['consent_given'] != false,
+      pseudonymousId: json['pseudonymous_id']?.toString() ?? '',
+      season: json['season']?.toString() ?? 'Maha 2026',
+      notes: json['notes']?.toString(),
     );
   }
 

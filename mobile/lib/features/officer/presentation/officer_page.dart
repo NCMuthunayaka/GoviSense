@@ -8,7 +8,10 @@ import '../../auth/data/auth_repository.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/app_theme.dart';
+import '../../../shared/widgets/account_security_section.dart';
+import '../../../shared/widgets/global_status_banner.dart';
 import '../../../shared/widgets/premium_confirm_dialog.dart';
+import '../../../shared/widgets/skeleton_card.dart';
 import '../../farmer/data/farmer_repository.dart';
 import '../data/officer_repository.dart';
 
@@ -50,6 +53,8 @@ class _OfficerPageState extends State<OfficerPage> {
         );
         _repo.loadForecast();
         _repo.loadAdoption();
+        _repo.loadTimeline();
+        _repo.loadDecisions();
         _repo.simulate();
       }
     });
@@ -176,28 +181,174 @@ class _OfficerPageState extends State<OfficerPage> {
     amount.dispose();
   }
 
+  void _showDataSourcesSheet() {
+    _repo.loadDataSources();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => ListenableBuilder(
+        listenable: _repo,
+        builder: (ctx, _) {
+          final summary = _repo.sourcesSummary;
+          final catalogue = _repo.catalogueEntries;
+          final scoreboard = _repo.scoreboard;
+          return ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.85,
+            ),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Verified Data Sources & Model Audit',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+                if (_repo.loadingSources) ...[
+                  const SkeletonCard(label: 'Loading data sources'),
+                ] else ...[
+                  if (summary != null)
+                    Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'PROVENANCE BREAKDOWN',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Total records: ${summary['total_records']} · Real/Anchor: ${summary['real_count']} (${summary['real_pct']}%) · Interpolated: ${summary['interpolated_count']}',
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                            Text(
+                              'Data freshness: ${summary['data_freshness_days']} days',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: AppTheme.neutral600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Official Dataset Registry',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 6),
+                  if (catalogue.isEmpty)
+                    const Text(
+                      'No catalogue entries returned from server yet.',
+                      style: TextStyle(fontSize: 12, color: AppTheme.neutral600),
+                    )
+                  else
+                    ...catalogue.map(
+                      (c) => Card(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        child: ListTile(
+                          title: Text(
+                            c['title']?.toString() ??
+                                c['dataset_id']?.toString() ??
+                                '',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          subtitle: Text(
+                            '${c['publisher'] ?? ''} · ${c['licence'] ?? ''} · ${c['temporal_range'] ?? ''}',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Walk-Forward Evaluation Scoreboard',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 6),
+                  if (scoreboard.isEmpty)
+                    const Text(
+                      'No evaluation metrics loaded yet.',
+                      style: TextStyle(fontSize: 12, color: AppTheme.neutral600),
+                    )
+                  else
+                    ...scoreboard.take(6).map(
+                      (row) => ListTile(
+                        dense: true,
+                        title: Text(
+                          '${row['crop']} · ${row['module']}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        subtitle: Text(
+                          'Served: ${row['served_model']} · WAPE: ${row['model_wape']} vs baseline ${row['baseline_wape']} · ${row['verdict']}',
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   void _showOfficerProfileSheet() {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black12,
-              blurRadius: 20,
-              offset: Offset(0, -4),
-            ),
-          ],
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(ctx).size.height * 0.85,
         ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black12,
+                blurRadius: 20,
+                offset: Offset(0, -4),
+              ),
+            ],
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
             Center(
               child: Container(
                 width: 40,
@@ -481,7 +632,11 @@ class _OfficerPageState extends State<OfficerPage> {
                 ],
               ),
             ),
+            const SizedBox(height: 16),
+            const AccountSecuritySection(),
           ],
+        ),
+          ),
         ),
       ),
     );
@@ -513,6 +668,11 @@ class _OfficerPageState extends State<OfficerPage> {
           style: TextStyle(fontSize: 16),
         ),
         actions: [
+          IconButton(
+            tooltip: 'Data Sources & Audit',
+            onPressed: _showDataSourcesSheet,
+            icon: const Icon(Icons.storage_rounded),
+          ),
           const LanguagePicker(),
           IconButton(
             tooltip: context.tr('Profile'),
@@ -521,14 +681,21 @@ class _OfficerPageState extends State<OfficerPage> {
           ),
         ],
       ),
-      body: IndexedStack(
-        index: _selectedIndex,
+      body: Column(
         children: [
-          _buildSupplyChartTab(),
-          _buildWhatIfTab(),
-          _buildGapTimelineTab(),
-          _buildAdoptionTab(),
-          _buildHistoryTab(),
+          const GlobalStatusBanner(),
+          Expanded(
+            child: IndexedStack(
+              index: _selectedIndex,
+              children: [
+                _buildSupplyChartTab(),
+                _buildWhatIfTab(),
+                _buildGapTimelineTab(),
+                _buildAdoptionTab(),
+                _buildHistoryTab(),
+              ],
+            ),
+          ),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -590,11 +757,13 @@ class _OfficerPageState extends State<OfficerPage> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (_repo.loadingForecast) const CircularProgressIndicator(),
+              if (_repo.loadingForecast)
+                const SkeletonCard(label: 'Loading monthly estimates'),
               LocalizedText(
                 _repo.forecastError ?? 'Loading monthly estimates...',
               ),
               TextButton(
+                style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
                 onPressed: _repo.loadingForecast ? null : _repo.loadForecast,
                 child: const LocalizedText('Retry'),
               ),
@@ -614,8 +783,19 @@ class _OfficerPageState extends State<OfficerPage> {
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(16),
         children: [
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'big_onion', label: Text('Big Onion')),
+              ButtonSegment(value: 'chilli', label: Text('Green Chilli')),
+            ],
+            selected: {_repo.selectedCrop},
+            onSelectionChanged: (s) => _repo.setSelectedCrop(s.first),
+          ),
+          const SizedBox(height: 10),
           LocalizedText(
-            'Big Onion: Supply vs Demand',
+            _repo.selectedCrop == 'chilli'
+                ? 'Green Chilli: Supply vs Demand'
+                : 'Big Onion: Supply vs Demand',
             style: Theme.of(context).textTheme.titleLarge,
           ),
           Text(_repo.forecastNote ?? 'Monthly model estimates'),
@@ -639,8 +819,13 @@ class _OfficerPageState extends State<OfficerPage> {
               children: List.generate(points.length, (index) {
                 final point = points[index];
                 return Expanded(
-                  child: InkWell(
-                    onTap: () => _repo.setSelectedMonth(index),
+                  child: Semantics(
+                    button: true,
+                    selected: index == _repo.selectedMonthIndex,
+                    label:
+                        'Month ${point.month}: supply ${point.supply.toStringAsFixed(0)} tonnes, demand ${point.demand.toStringAsFixed(0)} tonnes, SPI ${point.spi.toStringAsFixed(2)}',
+                    child: InkWell(
+                      onTap: () => _repo.setSelectedMonth(index),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
@@ -683,6 +868,7 @@ class _OfficerPageState extends State<OfficerPage> {
                       ],
                     ),
                   ),
+                ),
                 );
               }),
             ),
@@ -771,6 +957,34 @@ class _OfficerPageState extends State<OfficerPage> {
             onChanged: (value) =>
                 _repo.updateWhatIf(area: _repo.area, yieldValue: value),
           ),
+          Text(
+            'Configurable assumption · Imports: ${(_repo.customImportVolumeMt ?? 0).toStringAsFixed(0)} t',
+          ),
+          Slider(
+            value: (_repo.customImportVolumeMt ?? 0).clamp(0, 5000).toDouble(),
+            min: 0,
+            max: 5000,
+            divisions: 100,
+            onChanged: (value) => _repo.updateWhatIf(
+              area: _repo.area,
+              yieldValue: _repo.yieldValue,
+              importVolumeMt: value,
+            ),
+          ),
+          Text(
+            'Configurable assumption · Post-harvest loss: ${((_repo.customLossPct ?? 0.15) * 100).toStringAsFixed(0)}%',
+          ),
+          Slider(
+            value: ((_repo.customLossPct ?? 0.15) * 100).clamp(5, 35).toDouble(),
+            min: 5,
+            max: 35,
+            divisions: 30,
+            onChanged: (value) => _repo.updateWhatIf(
+              area: _repo.area,
+              yieldValue: _repo.yieldValue,
+              lossPct: value / 100.0,
+            ),
+          ),
         ],
         if (_repo.simulating) const LinearProgressIndicator(),
         if (_repo.simulationError != null) ...[
@@ -823,43 +1037,135 @@ class _OfficerPageState extends State<OfficerPage> {
   }
 
   Widget _buildGapTimelineTab() {
-    final latestPeriod = _repo.getMonthlyPoints().isEmpty
-        ? null
-        : _repo.getMonthlyPoints().last.month;
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
-      children: [
-        const LocalizedText(
-          'Policy timeline',
-          style: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.w900,
-            color: AppTheme.ink,
+    final entries = _repo.timelines;
+    return RefreshIndicator(
+      onRefresh: _repo.loadTimeline,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: LocalizedText(
+                  'Policy timeline',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w900,
+                    color: AppTheme.ink,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Refresh timeline',
+                onPressed: _repo.loadingTimeline ? null : _repo.loadTimeline,
+                icon: const Icon(Icons.refresh_rounded),
+              ),
+            ],
           ),
-        ),
-        const SizedBox(height: 16),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const LocalizedText(
-                  'No live timeline data is available yet.',
-                  style: TextStyle(fontWeight: FontWeight.bold),
+          const SizedBox(height: 10),
+          if (_repo.loadingTimeline && entries.isEmpty)
+            const SkeletonCard(label: 'Loading gap and import timeline')
+          else if (_repo.timelineError != null && entries.isEmpty)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    Text(_repo.timelineError!),
+                    TextButton(
+                      onPressed: _repo.loadTimeline,
+                      child: const Text('Retry'),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 8),
-                LocalizedText(
-                  latestPeriod == null
-                      ? 'Load a forecast to see timeline information.'
-                      : 'Latest forecast period: $latestPeriod',
-                  style: const TextStyle(color: AppTheme.neutral600),
+              ),
+            )
+          else if (entries.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(18),
+                child: Text('No gap timeline entries returned from server.'),
+              ),
+            )
+          else
+            ...entries.map(
+              (entry) => Card(
+                margin: const EdgeInsets.only(bottom: 12),
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${entry.cropName} · ${entry.season}',
+                              style: const TextStyle(
+                                fontSize: 15,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                          Chip(
+                            label: Text(
+                              '${entry.daysRemaining}d · ${entry.status}',
+                              style: const TextStyle(fontSize: 11),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Decision deadline: ${entry.decisionDeadline} · Lead time: ${entry.importLeadWeeks} wks',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.neutral600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Gap (Mid / Best / Worst): ${entry.gapMidMt.toStringAsFixed(0)} / ${entry.gapBestMt.toStringAsFixed(0)} / ${entry.gapWorstMt.toStringAsFixed(0)} MT',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Recommended action: ${entry.recommendedAction}',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: AppTheme.primary,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      if (entry.options.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: entry.options
+                              .map(
+                                (o) => Chip(
+                                  visualDensity: VisualDensity.compact,
+                                  label: Text(
+                                    '${o['label'] ?? o['id']}',
+                                    style: const TextStyle(fontSize: 10.5),
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-              ],
+              ),
             ),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -1005,6 +1311,18 @@ class _OfficerPageState extends State<OfficerPage> {
                     ),
                   ),
                   const SizedBox(height: 8),
+                  if (row.adherencePct != null || row.harvestReportsCount > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        'Adherence: ${row.adherencePct?.toStringAsFixed(1) ?? "—"}% · Harvests: ${row.harvestReportsCount} (${row.totalHarvestKg.toStringAsFixed(0)} kg${row.avgYieldMtHa != null ? ", avg ${row.avgYieldMtHa!.toStringAsFixed(1)} t/ha" : ""})',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: AppTheme.primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                   Wrap(
                     runSpacing: 8,
                     spacing: 8,
@@ -1181,25 +1499,46 @@ class _OfficerPageState extends State<OfficerPage> {
   Widget _buildHistoryTab() {
     final decisions = _repo.decisions;
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
-      children: [
-        const LocalizedText(
-          'Policy Directives Ledger',
-          style: TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.w900,
-            color: AppTheme.ink,
+    return RefreshIndicator(
+      onRefresh: _repo.loadDecisions,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 100),
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    LocalizedText(
+                      'Policy Directives Ledger',
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.w900,
+                        color: AppTheme.ink,
+                      ),
+                    ),
+                    LocalizedText(
+                      'Server-confirmed directives with run IDs and SHA-256 receipts',
+                      style: TextStyle(fontSize: 11, color: AppTheme.neutral600),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Refresh ledger',
+                onPressed: _repo.loadingDecisions ? null : _repo.loadDecisions,
+                icon: const Icon(Icons.refresh_rounded),
+              ),
+            ],
           ),
-        ),
-        const LocalizedText(
-          'Server-confirmed directives with run IDs and SHA-256 receipts',
-          style: TextStyle(fontSize: 11, color: AppTheme.neutral600),
-        ),
-        const SizedBox(height: 16),
+          const SizedBox(height: 16),
 
-        if (decisions.isEmpty)
-          const LocalizedText('No directives recorded in this session.'),
+          if (_repo.loadingDecisions && decisions.isEmpty)
+            const SkeletonCard(label: 'Loading server decision ledger')
+          else if (decisions.isEmpty)
+            const LocalizedText('No directives recorded in this session.'),
         ...decisions.map((d) {
           return Container(
             margin: const EdgeInsets.only(bottom: 12),
@@ -1279,7 +1618,8 @@ class _OfficerPageState extends State<OfficerPage> {
             ),
           );
         }),
-      ],
+        ],
+      ),
     );
   }
 }

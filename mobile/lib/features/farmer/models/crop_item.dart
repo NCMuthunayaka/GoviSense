@@ -41,6 +41,17 @@ class CropItem {
     required this.cultivationCostEn,
     required this.cultivationCostSi,
     required this.cultivationCostTa,
+    this.sourceNote = '',
+    this.licence = '',
+    this.dataQuality = '',
+    this.spiFormula = '',
+    this.demandBasis = '',
+    this.hasSpiData = true,
+    this.hasPriceData = true,
+    this.stopRuleTriggered = false,
+    this.asOf = '',
+    this.modelVersion = '',
+    this.dataVersion = '',
   });
 
   final String id;
@@ -80,6 +91,17 @@ class CropItem {
   final String cultivationCostEn;
   final String cultivationCostSi;
   final String cultivationCostTa;
+  final String sourceNote;
+  final String licence;
+  final String dataQuality;
+  final String spiFormula;
+  final String demandBasis;
+  final bool hasSpiData;
+  final bool hasPriceData;
+  final bool stopRuleTriggered;
+  final String asOf;
+  final String modelVersion;
+  final String dataVersion;
 
   String localizedName(AppLanguage lang) {
     switch (lang) {

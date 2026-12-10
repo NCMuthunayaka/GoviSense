@@ -1,5 +1,8 @@
 import '../../../core/localization/app_locale.dart';
 import '../../../core/localization/localized_text.dart';
+import '../../../core/notifications/notification_service.dart';
+import '../../../core/security/device_security.dart';
+import '../../../core/storage/offline_queue_store.dart';
 import 'widgets/planting_receipt_widget.dart';
 import '../../auth/data/auth_repository.dart';
 
@@ -18,7 +21,11 @@ import 'widgets/digital_farmer_card_widget.dart';
 import 'widgets/crop_image.dart';
 import 'crop_detail_page.dart';
 import 'market_prices_page.dart';
+import 'verify_receipt_page.dart';
+import '../../../shared/widgets/account_security_section.dart';
+import '../../../shared/widgets/global_status_banner.dart';
 import '../../../shared/widgets/premium_confirm_dialog.dart';
+import '../../../shared/widgets/skeleton_card.dart';
 
 class FarmerPage extends StatefulWidget {
   const FarmerPage({super.key, this.repository});
@@ -53,6 +60,8 @@ class _FarmerPageState extends State<FarmerPage> {
   late double _profileLandAcres;
   late bool _profileIsRainfed;
   late double _profileSoilPh;
+  late String _profileDistrict;
+  late bool _profileConsentGiven;
 
   // Alerts filter
   String _alertsFilter = 'all';
@@ -68,13 +77,54 @@ class _FarmerPageState extends State<FarmerPage> {
         (_repo.profile.soilPh >= 5.0 && _repo.profile.soilPh <= 8.0)
         ? _repo.profile.soilPh
         : 6.5;
+    _profileDistrict = _repo.profile.district.isNotEmpty
+        ? _repo.profile.district
+        : 'Anuradhapura';
+    _profileConsentGiven = _repo.profileConsentGiven;
     _repo.addListener(_onRepoUpdated);
+    NotificationService.instance.addListener(_handleNotificationDeepLink);
+    _repo.restoreOfflineState();
+    _restorePlantingDraft();
     _repo.checkBackendConnection();
     _repo.refreshRecommendations();
+    _handleNotificationDeepLink();
+  }
+
+  Future<void> _restorePlantingDraft() async {
+    final draft = await OfflineQueueStore.instance.loadFormDraft('planting_wizard');
+    if (draft != null && mounted) {
+      setState(() {
+        final cid = draft['crop_id']?.toString();
+        if (cid != null && cid.isNotEmpty) _selectedCropId = cid;
+        final acres = (draft['area_acres'] as num?)?.toDouble();
+        if (acres != null && acres > 0) _reportedAreaAcres = acres;
+        final irr = draft['irrigation']?.toString();
+        if (irr != null && irr.isNotEmpty) _selectedIrrigation = irr;
+      });
+    }
+  }
+
+  void _savePlantingDraft() {
+    OfflineQueueStore.instance.saveFormDraft('planting_wizard', {
+      'crop_id': _selectedCropId,
+      'area_acres': _reportedAreaAcres,
+      'irrigation': _selectedIrrigation,
+      'planting_date': _plantingDate.toIso8601String().substring(0, 10),
+    });
+  }
+
+  void _handleNotificationDeepLink() {
+    final deepAlertId = NotificationService.instance.consumeDeepLinkAlertId();
+    if (deepAlertId.isNotEmpty && mounted) {
+      _repo.markAlertRead(deepAlertId);
+      setState(() => _selectedIndex = 3);
+    }
   }
 
   @override
   void dispose() {
+    NotificationService.instance.removeListener(_handleNotificationDeepLink);
+    DeviceSecurity.setSecureScreen(false);
     _repo.removeListener(_onRepoUpdated);
     _harvestOutcomeController.dispose();
     _salePriceController.dispose();
@@ -100,6 +150,10 @@ class _FarmerPageState extends State<FarmerPage> {
           orElse: () => current,
         );
       }
+      if (_repo.profile.district.isNotEmpty) {
+        _profileDistrict = _repo.profile.district;
+      }
+      _profileConsentGiven = _repo.profileConsentGiven;
       setState(() {});
     }
   }
@@ -107,6 +161,7 @@ class _FarmerPageState extends State<FarmerPage> {
   void _onLanguageChange(AppLanguage lang) {
     AppLocale.instance.select(lang);
     setState(() => _language = lang);
+    _repo.updateProfile(language: lang.name);
   }
 
   void _openMarketPrices() {
@@ -199,10 +254,12 @@ class _FarmerPageState extends State<FarmerPage> {
                       ),
                     ],
                   ),
-                  const Text(
-                    'Anuradhapura District',
+                  Text(
+                    _repo.profile.district.isNotEmpty
+                        ? '${_repo.profile.district} District'
+                        : 'Anuradhapura District',
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11, color: AppTheme.neutral600),
+                    style: const TextStyle(fontSize: 11, color: AppTheme.neutral600),
                   ),
                 ],
               ),
@@ -223,14 +280,25 @@ class _FarmerPageState extends State<FarmerPage> {
           ),
         ],
       ),
-      body: IndexedStack(
-        index: _selectedIndex,
+      body: Column(
         children: [
-          _buildHomeTab(),
-          _buildCompareTab(),
-          _buildReportTab(),
-          _buildAlertsTab(),
-          _buildProfileTab(),
+          GlobalStatusBanner(
+            isOffline: !_repo.isLiveConnected,
+            pendingCount: _repo.totalPendingSyncCount,
+            onRetrySync: () => _repo.syncAllPending(),
+          ),
+          Expanded(
+            child: IndexedStack(
+              index: _selectedIndex,
+              children: [
+                _buildHomeTab(),
+                _buildCompareTab(),
+                _buildReportTab(),
+                _buildAlertsTab(),
+                _buildProfileTab(),
+              ],
+            ),
+          ),
         ],
       ),
       bottomNavigationBar: NavigationBar(
@@ -612,7 +680,7 @@ class _FarmerPageState extends State<FarmerPage> {
         const SizedBox(height: 14),
 
         // Live API Loading Indicator (if querying FastAPI)
-        if (_repo.isLoadingApi)
+        if (_repo.isLoadingApi) ...[
           Container(
             margin: const EdgeInsets.only(bottom: 12),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -644,6 +712,9 @@ class _FarmerPageState extends State<FarmerPage> {
               ],
             ),
           ),
+          if (crops.isEmpty)
+            const SkeletonCard(label: 'Loading crop recommendations'),
+        ],
 
         // Top Picks Header
         Wrap(
@@ -700,6 +771,42 @@ class _FarmerPageState extends State<FarmerPage> {
             ),
           ],
         ),
+        if (_repo.recommendationMeta != null) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppTheme.cardBorder),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  !_repo.recommendationMeta!.dataAvailable
+                      ? (_repo.recommendationMeta!.message ??
+                          'Recommendations stopped: verified model or data unavailable.')
+                      : 'As of ${_repo.recommendationMeta!.asOf} · Cutoff ${_repo.recommendationMeta!.modelCutoff.isEmpty ? 'current' : _repo.recommendationMeta!.modelCutoff} · Model ${_repo.recommendationMeta!.modelVersion}',
+                  style: const TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: AppTheme.neutral700,
+                  ),
+                ),
+                if (_repo.recommendationMeta!.spiFormula.isNotEmpty ||
+                    _repo.recommendationMeta!.licence.isNotEmpty)
+                  Text(
+                    '${_repo.recommendationMeta!.spiFormula} · ${_repo.recommendationMeta!.licence}',
+                    style: const TextStyle(
+                      fontSize: 10,
+                      color: AppTheme.neutral600,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 8),
 
         // Top 3 Crop Snippets
@@ -1630,9 +1737,9 @@ class _FarmerPageState extends State<FarmerPage> {
               child: ElevatedButton(
                 onPressed: () async {
                   if (_reportStep < 3) {
+                    _savePlantingDraft();
                     setState(() => _reportStep++);
                   } else {
-                    // Submit report (handles async live sync and graceful offline pending fallback)
                     final rep = await _repo.submitPlantingReport(
                       cropId: _selectedCropId,
                       areaAcres: _reportedAreaAcres,
@@ -1649,6 +1756,10 @@ class _FarmerPageState extends State<FarmerPage> {
                       saleChannel: _selectedSaleChannel,
                       consentGiven: _consentGiven,
                     );
+                    await OfflineQueueStore.instance.clearFormDraft('planting_wizard');
+                    if (rep.hasVerifiedReceipt) {
+                      DeviceSecurity.setSecureScreen(true);
+                    }
                     setState(() {
                       _latestSubmittedReport = rep;
                       _isSuccessView = true;
@@ -1664,8 +1775,382 @@ class _FarmerPageState extends State<FarmerPage> {
             ),
           ],
         ),
+        if (_repo.reports.isNotEmpty) ...[
+          const SizedBox(height: 24),
+          const Divider(color: AppTheme.cardBorder),
+          const SizedBox(height: 12),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              const Expanded(
+                child: Text(
+                  'Cultivation & Harvest History',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.ink),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () => _repo.refreshReportHistory(),
+                icon: const Icon(Icons.refresh_rounded, size: 16),
+                label: const Text('Refresh', style: TextStyle(fontSize: 11)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ..._repo.reports.map((rep) => _buildPlantingHistoryCard(rep)),
+        ],
       ],
     );
+  }
+
+  ({String label, Color bg, Color fg}) _syncBadgeFor(String syncState) {
+    switch (syncState) {
+      case 'verified':
+        return (
+          label: 'Verified',
+          bg: AppTheme.balancedTint,
+          fg: AppTheme.balanced,
+        );
+      case 'sending':
+        return (
+          label: 'Sending',
+          bg: AppTheme.primaryTint,
+          fg: AppTheme.primary,
+        );
+      case 'failed':
+        return (
+          label: 'Failed',
+          bg: const Color(0xFFFEE2E2),
+          fg: const Color(0xFFB91C1C),
+        );
+      default:
+        return (
+          label: 'Saved locally',
+          bg: const Color(0xFFFEF3C7),
+          fg: const Color(0xFFB45309),
+        );
+    }
+  }
+
+  Widget _buildPlantingHistoryCard(PlantingReport rep) {
+    final badge = _syncBadgeFor(rep.hasVerifiedReceipt ? 'verified' : rep.syncState);
+    final harvests = _repo.harvestReportsForPlanting(rep.id);
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppTheme.cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${rep.cropNameEn} · ${rep.areaAcres} ac (${rep.season})',
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppTheme.ink),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: badge.bg,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  badge.label,
+                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: badge.fg),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'ID: ${rep.id} · ${rep.plantingDate} · ${rep.irrigationType}',
+            style: const TextStyle(fontSize: 11, color: AppTheme.neutral600),
+          ),
+          if (rep.lastError != null && !rep.hasVerifiedReceipt)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                rep.lastError!,
+                style: const TextStyle(fontSize: 11, color: Color(0xFFB45309)),
+              ),
+            ),
+          if (harvests.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            ...harvests.map((h) {
+              final hBadge = _syncBadgeFor(h.isVerified ? 'verified' : h.syncState);
+              return Container(
+                margin: const EdgeInsets.only(top: 4),
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AppTheme.background,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.agriculture_rounded, size: 15, color: AppTheme.primary),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Harvest ${h.harvestQuantityKg.toStringAsFixed(0)} kg · Sold ${h.quantitySoldKg.toStringAsFixed(0)} kg · ${h.salePriceRsKg != null ? 'Rs ${h.salePriceRsKg!.toStringAsFixed(0)}/kg' : 'Price N/A'}',
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                    ),
+                    Text(
+                      hBadge.label,
+                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: hBadge.fg),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (!rep.hasVerifiedReceipt)
+                OutlinedButton.icon(
+                  onPressed: () => _repo.retryPendingReports(),
+                  icon: const Icon(Icons.sync_rounded, size: 14),
+                  label: const Text('Retry', style: TextStyle(fontSize: 11)),
+                ),
+              OutlinedButton.icon(
+                onPressed: () => _showEditPlantingDialog(rep),
+                icon: const Icon(Icons.edit_outlined, size: 14),
+                label: const Text('Edit Report', style: TextStyle(fontSize: 11)),
+              ),
+              FilledButton.tonalIcon(
+                onPressed: () => _showHarvestReportDialog(rep),
+                icon: const Icon(Icons.inventory_2_outlined, size: 14),
+                label: const Text('Record Harvest Outcome', style: TextStyle(fontSize: 11)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showEditPlantingDialog(PlantingReport rep) async {
+    final areaCtrl = TextEditingController(text: rep.areaAcres.toString());
+    final notesCtrl = TextEditingController(text: rep.notes ?? '');
+    String irrigation = rep.irrigationType;
+    bool saving = false;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: Text('Edit Planting (${rep.cropNameEn})'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: areaCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Area (Acres)'),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  initialValue: [
+                    'Minor Tank',
+                    'Rainfed',
+                    'Major Irrigation',
+                    'Agro-well',
+                    'irrigated',
+                    'minor_tank',
+                    'major_irrigation',
+                    'agro_well',
+                    'rainfed',
+                  ].contains(irrigation)
+                      ? irrigation
+                      : 'Minor Tank',
+                  items: const [
+                    DropdownMenuItem(value: 'Minor Tank', child: Text('Minor Tank')),
+                    DropdownMenuItem(value: 'Rainfed', child: Text('Rainfed')),
+                    DropdownMenuItem(value: 'Major Irrigation', child: Text('Major Irrigation')),
+                    DropdownMenuItem(value: 'Agro-well', child: Text('Agro-well')),
+                  ],
+                  onChanged: (v) => setDialog(() => irrigation = v ?? irrigation),
+                  decoration: const InputDecoration(labelText: 'Irrigation'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: notesCtrl,
+                  decoration: const InputDecoration(labelText: 'Correction notes'),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: saving ? null : () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: saving
+                  ? null
+                  : () async {
+                      final parsed = double.tryParse(areaCtrl.text.trim());
+                      if (parsed == null || parsed <= 0) return;
+                      setDialog(() => saving = true);
+                      await _repo.editPlantingReport(
+                        rep.clientId,
+                        areaAcres: parsed,
+                        irrigationType: irrigation,
+                        notes: notesCtrl.text.trim().isEmpty ? rep.notes : notesCtrl.text.trim(),
+                      );
+                      if (ctx.mounted) Navigator.pop(ctx);
+                    },
+              child: Text(saving ? 'Saving...' : 'Save & Sync'),
+            ),
+          ],
+        ),
+      ),
+    );
+    areaCtrl.dispose();
+    notesCtrl.dispose();
+  }
+
+  Future<void> _showHarvestReportDialog(PlantingReport rep) async {
+    final qtyCtrl = TextEditingController();
+    final soldCtrl = TextEditingController();
+    final storedCtrl = TextEditingController(text: '0');
+    final lossCtrl = TextEditingController(text: '0');
+    final priceCtrl = TextEditingController();
+    String channel = 'Dambulla DEC';
+    String? error;
+    bool submitting = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialog) => AlertDialog(
+          title: Text('Post-Harvest Report (${rep.cropNameEn})'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Linked Planting: ${rep.id} (${rep.effectiveActualHa.toStringAsFixed(2)} ha)',
+                  style: const TextStyle(fontSize: 11, color: AppTheme.neutral600),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: qtyCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Total Harvest Quantity (kg)'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: soldCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Quantity Sold (kg)'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: storedCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Quantity Stored (kg)'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: lossCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Post-Harvest Loss (kg)'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: priceCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(labelText: 'Sale Price (Rs/kg)'),
+                ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<String>(
+                  initialValue: channel,
+                  items: const [
+                    DropdownMenuItem(value: 'Dambulla DEC', child: Text('Dambulla DEC')),
+                    DropdownMenuItem(value: 'Keppetipola DEC', child: Text('Keppetipola DEC')),
+                    DropdownMenuItem(value: 'ASC Buy-Back', child: Text('ASC Buy-Back')),
+                    DropdownMenuItem(value: 'Local Collector', child: Text('Local Collector')),
+                  ],
+                  onChanged: (v) => setDialog(() => channel = v ?? channel),
+                  decoration: const InputDecoration(labelText: 'Marketing Channel'),
+                ),
+                if (error != null) ...[
+                  const SizedBox(height: 8),
+                  Text(error!, style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 11)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: submitting ? null : () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: submitting
+                  ? null
+                  : () async {
+                      final totalKg = double.tryParse(qtyCtrl.text.trim()) ?? -1;
+                      final soldKg = double.tryParse(soldCtrl.text.trim()) ?? 0;
+                      final storedKg = double.tryParse(storedCtrl.text.trim()) ?? 0;
+                      final lossKg = double.tryParse(lossCtrl.text.trim()) ?? 0;
+                      final salePrice = double.tryParse(priceCtrl.text.trim());
+                      if (totalKg <= 0) {
+                        setDialog(() => error = 'Enter a valid harvest quantity > 0 kg.');
+                        return;
+                      }
+                      if (soldKg + storedKg + lossKg > totalKg * 1.01) {
+                        setDialog(() => error = 'Sold + stored + loss cannot exceed total harvest.');
+                        return;
+                      }
+                      setDialog(() {
+                        submitting = true;
+                        error = null;
+                      });
+                      final saved = await _repo.submitHarvestReport(
+                        plantingReport: rep,
+                        areaHarvestedHa: rep.effectiveActualHa,
+                        harvestQuantityKg: totalKg,
+                        lossKg: lossKg,
+                        quantitySoldKg: soldKg,
+                        quantityStoredKg: storedKg,
+                        salePriceRsKg: salePrice,
+                        saleChannel: channel,
+                        harvestDate: DateTime.now().toIso8601String().substring(0, 10),
+                      );
+                      if (ctx.mounted) Navigator.pop(ctx);
+                      if (mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              saved.isVerified
+                                  ? 'Harvest report ${saved.harvestId} verified on server.'
+                                  : 'Harvest report saved locally offline; queued for sync.',
+                            ),
+                          ),
+                        );
+                      }
+                    },
+              child: Text(submitting ? 'Submitting...' : 'Submit Harvest'),
+            ),
+          ],
+        ),
+      ),
+    );
+    qtyCtrl.dispose();
+    soldCtrl.dispose();
+    storedCtrl.dispose();
+    lossCtrl.dispose();
+    priceCtrl.dispose();
   }
 
   Widget _buildSuccessReceiptView() {
@@ -2268,9 +2753,13 @@ class _FarmerPageState extends State<FarmerPage> {
                   final isSelected = _language == lang;
                   return Expanded(
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      padding: const EdgeInsets.symmetric(horizontal: 3),
                       child: OutlinedButton(
                         style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 10,
+                          ),
                           backgroundColor: isSelected
                               ? AppTheme.primaryTint
                               : Colors.white,
@@ -2281,12 +2770,15 @@ class _FarmerPageState extends State<FarmerPage> {
                           ),
                         ),
                         onPressed: () => _onLanguageChange(lang),
-                        child: LocalizedText(
-                          lang.nativeLabel,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: isSelected ? AppTheme.primary : AppTheme.ink,
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: LocalizedText(
+                            lang.nativeLabel,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: isSelected ? AppTheme.primary : AppTheme.ink,
+                            ),
                           ),
                         ),
                       ),
@@ -2332,12 +2824,14 @@ class _FarmerPageState extends State<FarmerPage> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  const LocalizedText(
-                    'Farm Parcel Calibration',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.bold,
-                      color: AppTheme.ink,
+                  const Expanded(
+                    child: LocalizedText(
+                      'Farm Parcel Calibration',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.bold,
+                        color: AppTheme.ink,
+                      ),
                     ),
                   ),
                 ],
@@ -2496,10 +2990,69 @@ class _FarmerPageState extends State<FarmerPage> {
                     setState(() => _profileSoilPh = val.clamp(5.0, 8.0)),
               ),
               const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: const [
+                  'Anuradhapura',
+                  'Matale',
+                  'Polonnaruwa',
+                  'Kurunegala',
+                  'Puttalam',
+                  'Vavuniya',
+                  'Jaffna',
+                  'Ampara',
+                  'Badulla',
+                  'Monaragala',
+                  'Hambantota',
+                  'Kandy',
+                ].contains(_profileDistrict)
+                    ? _profileDistrict
+                    : 'Anuradhapura',
+                decoration: const InputDecoration(
+                  labelText: 'District',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+                items: const [
+                  'Anuradhapura',
+                  'Matale',
+                  'Polonnaruwa',
+                  'Kurunegala',
+                  'Puttalam',
+                  'Vavuniya',
+                  'Jaffna',
+                  'Ampara',
+                  'Badulla',
+                  'Monaragala',
+                  'Hambantota',
+                  'Kandy',
+                ]
+                    .map(
+                      (d) => DropdownMenuItem(value: d, child: Text(d)),
+                    )
+                    .toList(),
+                onChanged: (val) {
+                  if (val != null) setState(() => _profileDistrict = val);
+                },
+              ),
+              const SizedBox(height: 8),
+              Material(
+                type: MaterialType.transparency,
+                child: SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: const Text(
+                    'Data-Sharing Consent (District Supply Aggregation)',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                  value: _profileConsentGiven,
+                  onChanged: (v) => setState(() => _profileConsentGiven = v),
+                ),
+              ),
+              const SizedBox(height: 8),
               // Recalibrate Button
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(42),
+                  minimumSize: const Size.fromHeight(48),
                   backgroundColor: AppTheme.primary,
                   foregroundColor: Colors.white,
                 ),
@@ -2510,6 +3063,9 @@ class _FarmerPageState extends State<FarmerPage> {
                           totalLandAcres: _profileLandAcres,
                           isRainfed: _profileIsRainfed,
                           soilPh: _profileSoilPh,
+                          district: _profileDistrict,
+                          consentGiven: _profileConsentGiven,
+                          language: _language.name,
                         );
                         if (mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
@@ -2539,6 +3095,22 @@ class _FarmerPageState extends State<FarmerPage> {
             ],
           ),
         ),
+        const SizedBox(height: 12),
+        SizedBox(
+          width: double.infinity,
+          height: 48,
+          child: OutlinedButton.icon(
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const VerifyReceiptPage()),
+            ),
+            icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
+            label: const Text('Verify Cultivation QR Receipt'),
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        const AccountSecuritySection(),
         const SizedBox(height: 16),
 
         // 4. ACCOUNT & SESSION (Matches Mobile Design Specification)

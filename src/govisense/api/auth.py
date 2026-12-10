@@ -19,27 +19,48 @@ from __future__ import annotations
 import os
 import hmac
 import hashlib
+import secrets
+import uuid
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, Optional, List, Union
 
-from fastapi import APIRouter, Depends, HTTPException, status, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, status, Request
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, ExpiredSignatureError, jwt
-import bcrypt
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from govisense.db.session import get_db
-from govisense.db.models import User, hash_password as _db_hash_pw, verify_password as _db_verify_pw
+from govisense.db.models import (
+    User,
+    RevokedTokenModel,
+    UserSecurityStateModel,
+    FarmerProfileModel,
+    ensure_security_tables,
+    hash_password as _db_hash_pw,
+    verify_password as _db_verify_pw,
+)
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
-SECRET_KEY = os.getenv("SECRET_KEY", "govisense-production-secret-key-pilot-anuradhapura-2026")
+_logger = logging.getLogger("govisense.api.auth")
+_DEFAULT_DEV_SECRET = "govisense-production-secret-key-pilot-anuradhapura-2026"
+_ENV = os.getenv("GOVISENSE_ENV", "development").strip().lower()
+SECRET_KEY = os.getenv("SECRET_KEY", _DEFAULT_DEV_SECRET)
+if _ENV == "production" and (SECRET_KEY == _DEFAULT_DEV_SECRET or len(SECRET_KEY) < 32):
+    raise RuntimeError(
+        "SECRET_KEY must be explicitly set to at least 32 characters when GOVISENSE_ENV=production."
+    )
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
 REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
+RESET_TOKEN_EXPIRE_MINUTES = int(os.getenv("RESET_TOKEN_EXPIRE_MINUTES", "15"))
+AUTH_LOCKOUT_THRESHOLD = int(os.getenv("AUTH_LOCKOUT_THRESHOLD", "5"))
+AUTH_LOCKOUT_SECONDS = int(os.getenv("AUTH_LOCKOUT_SECONDS", "900"))
 
 # Password context handled directly via bcrypt (avoids passlib 1.7.4 + bcrypt >=4.0 wrap bug)
 pwd_context = None
@@ -67,10 +88,48 @@ class RegisterRequest(BaseModel):
     district: str = Field(default="Anuradhapura")
     phone_number: Optional[str] = Field(default=None, max_length=32)
     officer_code: Optional[str] = Field(default=None, description="Required for officers only if OFFICER_SIGNUP_CODE is set")
+    terms_accepted: bool = Field(default=True)
+    privacy_accepted: bool = Field(default=True)
 
 
 class RefreshRequest(BaseModel):
     refresh_token: str = Field(..., description="Valid refresh token")
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: Optional[str] = None
+
+
+class ForgotPasswordRequest(BaseModel):
+    username: str = Field(..., min_length=1)
+    channel: str = Field(default="email")
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=8, max_length=72)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=8, max_length=72)
+
+
+class VerificationRequestPayload(BaseModel):
+    username: Optional[str] = None
+    channel: str = Field(default="email")
+
+
+class VerificationConfirmPayload(BaseModel):
+    username: Optional[str] = None
+    code: str = Field(..., min_length=4, max_length=12)
+    channel: str = Field(default="email")
+
+
+class DeactivateAccountRequest(BaseModel):
+    password: Optional[str] = None
+    confirm: bool = Field(default=True)
+    withdraw_consent: bool = Field(default=True)
 
 
 class UserProfile(BaseModel):
@@ -83,6 +142,11 @@ class UserProfile(BaseModel):
     pseudonymous_id: Optional[str] = None
     is_active: bool = True
     created_at: Optional[str] = None
+    email_verified: bool = False
+    phone_verified: bool = False
+    terms_accepted: bool = False
+    officer_verified: bool = False
+    consent_withdrawn: bool = False
 
 
 class TokenPair(BaseModel):
@@ -112,9 +176,109 @@ def get_password_hash(password: str) -> str:
     return _db_hash_pw(password)
 
 
+def _validate_new_password(password: str) -> str:
+    """Enforce non-blank password and bcrypt 72-byte UTF-8 ceiling."""
+    if not password or not password.strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Password cannot be empty or whitespace only.",
+        )
+    if len(password.encode("utf-8")) > 72:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Password exceeds the maximum supported length of 72 UTF-8 bytes.",
+        )
+    return password
+
+
 # ---------------------------------------------------------------------------
 # JWT Utilities
 # ---------------------------------------------------------------------------
+
+def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _ensure_tables(db: Session) -> None:
+    try:
+        bind = db.get_bind()
+        if bind is not None:
+            ensure_security_tables(bind)
+    except Exception:
+        pass
+
+
+def _is_token_revoked(db: Session, jti: Optional[str]) -> bool:
+    if not jti:
+        return False
+    _ensure_tables(db)
+    return db.query(RevokedTokenModel).filter(RevokedTokenModel.jti == jti).first() is not None
+
+
+def _revoke_token(
+    db: Session,
+    jti: Optional[str],
+    token_type: str = "refresh",
+    username: Optional[str] = None,
+    expires_at: Optional[datetime] = None,
+) -> None:
+    if not jti:
+        return
+    _ensure_tables(db)
+    existing = db.query(RevokedTokenModel).filter(RevokedTokenModel.jti == jti).first()
+    if existing is None:
+        db.add(
+            RevokedTokenModel(
+                jti=jti,
+                token_type=token_type,
+                username=username,
+                expires_at=expires_at,
+            )
+        )
+
+
+def _get_or_create_security_state(db: Session, username: str) -> UserSecurityStateModel:
+    _ensure_tables(db)
+    clean = username.strip().lower()
+    state = db.query(UserSecurityStateModel).filter(UserSecurityStateModel.username == clean).first()
+    if state is None:
+        state = UserSecurityStateModel(username=clean)
+        db.add(state)
+        db.flush()
+    return state
+
+
+def _build_user_profile(db: Session, user: User) -> UserProfile:
+    state = None
+    try:
+        _ensure_tables(db)
+        state = (
+            db.query(UserSecurityStateModel)
+            .filter(UserSecurityStateModel.username == user.username.strip().lower())
+            .first()
+        )
+    except Exception:
+        state = None
+
+    return UserProfile(
+        id=user.id or 1,
+        username=user.username,
+        role=user.role,
+        full_name=user.full_name,
+        phone_number=user.phone_number,
+        district=user.district,
+        pseudonymous_id=user.pseudonymous_id,
+        is_active=user.is_active,
+        created_at=user.created_at.isoformat() if user.created_at else None,
+        email_verified=bool(state.email_verified) if state else False,
+        phone_verified=bool(state.phone_verified) if state else False,
+        terms_accepted=bool(state.terms_accepted) if state else False,
+        officer_verified=bool(state.officer_verified) if state else (user.role in ("officer", "admin")),
+        consent_withdrawn=bool(state.consent_withdrawn) if state else False,
+    )
+
 
 def create_access_token(
     data: Dict[str, Any],
@@ -127,6 +291,7 @@ def create_access_token(
     to_encode.update({
         "exp": expire,
         "iat": now,
+        "jti": uuid.uuid4().hex,
         "type": "access",
     })
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
@@ -143,9 +308,29 @@ def create_refresh_token(
     to_encode.update({
         "exp": expire,
         "iat": now,
+        "jti": uuid.uuid4().hex,
         "type": "refresh",
     })
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+
+
+def create_password_reset_token(username: str) -> tuple[str, str, datetime]:
+    """Creates a signed short-lived password reset token with unique jti."""
+    now = datetime.now(timezone.utc)
+    expire = now + timedelta(minutes=RESET_TOKEN_EXPIRE_MINUTES)
+    jti = uuid.uuid4().hex
+    token = jwt.encode(
+        {
+            "sub": username,
+            "type": "password_reset",
+            "jti": jti,
+            "iat": now,
+            "exp": expire,
+        },
+        SECRET_KEY,
+        algorithm=ALGORITHM,
+    )
+    return token, jti, expire
 
 
 def decode_token(token: str) -> Dict[str, Any]:
@@ -198,15 +383,22 @@ def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    username: Optional[str] = payload.get("sub")
-    if not username:
+    if _is_token_revoked(db, payload.get("jti")):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token has been revoked",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    username = payload.get("sub")
+    if not isinstance(username, str) or not username.strip():
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token payload missing subject identifier",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    user = db.query(User).filter(User.username == username).first()
+    user = db.query(User).filter(func.lower(User.username) == username.strip().lower()).first()
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -275,10 +467,29 @@ def get_current_admin(user: User = Depends(require_admin)) -> User:
 # Auth Endpoints
 # ---------------------------------------------------------------------------
 
-@router.post("/login", response_model=TokenPair)
+@router.post(
+    "/login",
+    response_model=TokenPair,
+    openapi_extra={
+        "requestBody": {
+            "content": {
+                "application/json": {"schema": LoginRequest.model_json_schema()},
+                "application/x-www-form-urlencoded": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "username": {"type": "string"},
+                            "password": {"type": "string"},
+                        },
+                        "required": ["username", "password"],
+                    }
+                },
+            }
+        }
+    },
+)
 async def login(
     request: Request,
-    payload: Optional[LoginRequest] = None,
     db: Session = Depends(get_db),
 ) -> TokenPair:
     """
@@ -289,24 +500,31 @@ async def login(
     username: Optional[str] = None
     password: Optional[str] = None
 
-    if payload is not None:
-        username = payload.username
-        password = payload.password
+    content_type = request.headers.get("content-type", "").lower()
+    if "application/x-www-form-urlencoded" in content_type or "multipart/form-data" in content_type:
+        try:
+            form = await request.form()
+            raw_u = form.get("username") or form.get("email")
+            raw_p = form.get("password")
+            username = raw_u if isinstance(raw_u, str) else None
+            password = raw_p if isinstance(raw_p, str) else None
+        except Exception:
+            pass
     else:
-        # Check form-data or raw JSON from request
-        content_type = request.headers.get("content-type", "")
-        if "application/json" in content_type:
-            try:
-                body = await request.json()
-                username = body.get("username") or body.get("email")
-                password = body.get("password")
-            except Exception:
-                pass
-        else:
+        try:
+            body = await request.json()
+            if isinstance(body, dict):
+                raw_u = body.get("username") or body.get("email")
+                raw_p = body.get("password")
+                username = raw_u if isinstance(raw_u, str) else None
+                password = raw_p if isinstance(raw_p, str) else None
+        except Exception:
             try:
                 form = await request.form()
-                username = form.get("username") or form.get("email")
-                password = form.get("password")
+                raw_u = form.get("username") or form.get("email")
+                raw_p = form.get("password")
+                username = raw_u if isinstance(raw_u, str) else None
+                password = raw_p if isinstance(raw_p, str) else None
             except Exception:
                 pass
 
@@ -316,9 +534,30 @@ async def login(
             detail="Username and password are required",
         )
 
-    user = db.query(User).filter(User.username == username).first()
+    clean_user = username.strip().lower()
+    now = datetime.now(timezone.utc)
+    sec_state = _get_or_create_security_state(db, clean_user)
+    locked_until = _as_utc(sec_state.locked_until)
+    if locked_until is not None:
+        if locked_until > now:
+            retry_after = max(1, int((locked_until - now).total_seconds()))
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Account temporarily locked due to repeated failed attempts. Try again in {retry_after} seconds.",
+                headers={"Retry-After": str(retry_after)},
+            )
+        sec_state.locked_until = None
+        sec_state.failed_attempts = 0
+        db.commit()
+
+    user = db.query(User).filter(func.lower(User.username) == clean_user).first()
     stored_hash = (user.hashed_password or user.password_hash) if user else ""
     if not user or not verify_password(password, stored_hash):
+        sec_state.failed_attempts = (sec_state.failed_attempts or 0) + 1
+        sec_state.updated_at = now
+        if sec_state.failed_attempts >= AUTH_LOCKOUT_THRESHOLD:
+            sec_state.locked_until = now + timedelta(seconds=AUTH_LOCKOUT_SECONDS)
+        db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
@@ -330,6 +569,13 @@ async def login(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User account is deactivated",
         )
+
+    if sec_state.failed_attempts or sec_state.locked_until is not None:
+        sec_state.failed_attempts = 0
+        sec_state.locked_until = None
+        sec_state.updated_at = now
+    user.last_login = now
+    db.commit()
 
     # Token payload claims
     claims = {
@@ -345,17 +591,7 @@ async def login(
     access_token = create_access_token(claims)
     refresh_token = create_refresh_token(claims)
 
-    user_profile = UserProfile(
-        id=user.id or 1,
-        username=user.username,
-        role=user.role,
-        full_name=user.full_name,
-        phone_number=user.phone_number,
-        district=user.district,
-        is_active=user.is_active,
-        created_at=user.created_at.isoformat() if user.created_at else None,
-        pseudonymous_id=user.pseudonymous_id,
-    )
+    user_profile = _build_user_profile(db, user)
 
     return TokenPair(
         access_token=access_token,
@@ -373,24 +609,35 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> TokenPa
     Self-service sign-up for farmers and officers (admins cannot self-register).
     Creates the linked farmer/officer profile and returns a token pair (auto sign-in).
     """
-    import uuid
-    from sqlalchemy import func
     from govisense.db.lookups import ensure_farmer_profile, ensure_officer
 
     role = payload.role.strip().lower()
     if role not in ("farmer", "officer"):
         raise HTTPException(status_code=400, detail="Role must be 'farmer' or 'officer'")
 
+    if not payload.terms_accepted or not payload.privacy_accepted:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Acceptance of Terms of Use and Privacy Policy is required.",
+        )
+    _validate_new_password(payload.password)
+
     username = payload.username.strip()
     if db.query(User).filter(func.lower(User.username) == username.lower()).first():
         raise HTTPException(status_code=409, detail="That username is already registered")
 
+    officer_verified = False
     if role == "officer":
         required = os.getenv("OFFICER_SIGNUP_CODE")
-        if required and not hmac.compare_digest(payload.officer_code or "", required):
-            raise HTTPException(status_code=403, detail="Invalid officer registration code")
+        if required:
+            if not hmac.compare_digest(payload.officer_code or "", required):
+                raise HTTPException(status_code=403, detail="Invalid officer registration code")
+            officer_verified = True
+        elif payload.officer_code and payload.officer_code.strip():
+            officer_verified = True
 
     suffix = uuid.uuid4().hex[:8].upper()
+    now = datetime.now(timezone.utc)
     try:
         if role == "farmer":
             fp = ensure_farmer_profile(db, pseudonymous_id=f"LK-FM-{suffix}", district=payload.district)
@@ -404,6 +651,14 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> TokenPa
                         role_code="officer", officer_id=off.officer_id,
                         full_name=payload.full_name.strip(), phone_number=payload.phone_number)
         db.add(user)
+        db.flush()
+        sec = _get_or_create_security_state(db, username)
+        sec.terms_accepted = bool(payload.terms_accepted)
+        sec.terms_accepted_at = now
+        sec.privacy_accepted = bool(payload.privacy_accepted)
+        sec.privacy_accepted_at = now
+        sec.officer_verified = officer_verified
+        sec.updated_at = now
         db.commit()
         db.refresh(user)
     except HTTPException:
@@ -422,36 +677,32 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> TokenPa
         refresh_token=create_refresh_token(claims),
         token_type="bearer",
         expires_in=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        user=UserProfile(id=user.id or 1, username=user.username, role=user.role,
-                         full_name=user.full_name, phone_number=user.phone_number,
-                         district=user.district, is_active=True,
-                         created_at=user.created_at.isoformat() if user.created_at else None,
-                         pseudonymous_id=user.pseudonymous_id),
+        user=_build_user_profile(db, user),
     )
 
 
 @router.post("/refresh", response_model=TokenPair)
 async def refresh_token(
     request: Request,
-    payload: Optional[RefreshRequest] = None,
+    payload: Optional[RefreshRequest] = Body(default=None),
     db: Session = Depends(get_db),
 ) -> TokenPair:
     """
     POST /api/auth/refresh
-    Accepts a valid refresh token, validates it, and issues a new access + refresh token pair.
+    Accepts a valid unrevoked refresh token, rotates it, and issues a new token pair.
     """
     token_str: Optional[str] = None
     if payload and payload.refresh_token:
         token_str = payload.refresh_token
     else:
-        # Check Authorization header or JSON body
         auth_header = request.headers.get("Authorization", "")
         if auth_header.startswith("Bearer "):
             token_str = auth_header.replace("Bearer ", "", 1).strip()
         else:
             try:
                 body = await request.json()
-                token_str = body.get("refresh_token")
+                if isinstance(body, dict) and isinstance(body.get("refresh_token"), str):
+                    token_str = body["refresh_token"]
             except Exception:
                 pass
 
@@ -469,15 +720,23 @@ async def refresh_token(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    jti = decoded.get("jti")
+    if _is_token_revoked(db, jti):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token has been revoked",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     username = decoded.get("sub")
-    if not username:
+    if not isinstance(username, str) or not username.strip():
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token: missing subject",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    user = db.query(User).filter(User.username == username).first()
+    user = db.query(User).filter(func.lower(User.username) == username.strip().lower()).first()
     if not user:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -491,6 +750,12 @@ async def refresh_token(
             detail="User account is deactivated",
         )
 
+    # Rotate refresh token: revoke the spent refresh token
+    exp_ts = decoded.get("exp")
+    exp_dt = datetime.fromtimestamp(exp_ts, tz=timezone.utc) if isinstance(exp_ts, (int, float)) else None
+    _revoke_token(db, jti, token_type="refresh", username=user.username, expires_at=exp_dt)
+    db.commit()
+
     claims = {
         "sub": user.username,
         "role": user.role,
@@ -498,44 +763,359 @@ async def refresh_token(
         "id": user.id or 1,
         "name": user.full_name or user.username.split("@")[0],
         "district": user.district or "Anuradhapura",
+        "pseudonymous_id": user.pseudonymous_id,
     }
 
     new_access_token = create_access_token(claims)
     new_refresh_token = create_refresh_token(claims)
-
-    user_profile = UserProfile(
-        id=user.id or 1,
-        username=user.username,
-        role=user.role,
-        full_name=user.full_name,
-        phone_number=user.phone_number,
-        district=user.district,
-        is_active=user.is_active,
-        created_at=user.created_at.isoformat() if user.created_at else None,
-    )
 
     return TokenPair(
         access_token=new_access_token,
         refresh_token=new_refresh_token,
         token_type="bearer",
         expires_in=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
-        user=user_profile,
+        user=_build_user_profile(db, user),
     )
 
 
+@router.post("/logout")
+def logout_session(
+    payload: Optional[LogoutRequest] = Body(default=None),
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> Dict[str, str]:
+    """
+    POST /api/auth/logout
+    Revokes active access and refresh tokens so they cannot be reused.
+    """
+    revoked_count = 0
+    for candidate, default_type in ((token, "access"), (payload.refresh_token if payload else None, "refresh")):
+        if not candidate:
+            continue
+        try:
+            decoded = jwt.decode(candidate, SECRET_KEY, algorithms=[ALGORITHM])
+            exp_ts = decoded.get("exp")
+            exp_dt = datetime.fromtimestamp(exp_ts, tz=timezone.utc) if isinstance(exp_ts, (int, float)) else None
+            _revoke_token(
+                db,
+                decoded.get("jti"),
+                token_type=decoded.get("type", default_type),
+                username=decoded.get("sub"),
+                expires_at=exp_dt,
+            )
+            revoked_count += 1
+        except Exception:
+            pass
+    db.commit()
+    return {"status": "LOGGED_OUT", "revoked_tokens": str(revoked_count)}
+
+
+@router.post("/forgot-password")
+def forgot_password(
+    payload: ForgotPasswordRequest,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    POST /api/auth/forgot-password
+    Issues a time-limited password reset token stored in user_security_state.
+    """
+    username = payload.username.strip()
+    user = db.query(User).filter(func.lower(User.username) == username.strip().lower()).first()
+    expires_in = RESET_TOKEN_EXPIRE_MINUTES * 60
+    reset_token: Optional[str] = None
+    if user and user.is_active:
+        reset_token, jti, expires_at = create_password_reset_token(user.username)
+        sec = _get_or_create_security_state(db, user.username)
+        sec.reset_token_jti = jti
+        sec.reset_expires_at = expires_at
+        sec.updated_at = datetime.now(timezone.utc)
+        db.commit()
+
+    response: Dict[str, Any] = {
+        "status": "RESET_REQUESTED",
+        "channel": payload.channel,
+        "expires_in_seconds": expires_in,
+        "message": "If an active account exists, a time-limited password reset token has been generated.",
+    }
+    if _ENV != "production" and reset_token is not None:
+        response["reset_token"] = reset_token
+    return response
+
+
+@router.post("/reset-password")
+def reset_password(
+    payload: ResetPasswordRequest,
+    db: Session = Depends(get_db),
+) -> Dict[str, str]:
+    """
+    POST /api/auth/reset-password
+    Verifies a short-lived single-use reset token and updates password_hash.
+    """
+    try:
+        decoded = jwt.decode(payload.token, SECRET_KEY, algorithms=[ALGORITHM])
+    except ExpiredSignatureError:
+        raise HTTPException(status_code=400, detail="Password reset link has expired.")
+    except JWTError:
+        raise HTTPException(status_code=400, detail="Invalid password reset link.")
+
+    if decoded.get("type") != "password_reset":
+        raise HTTPException(status_code=400, detail="Invalid password reset token type.")
+
+    jti = decoded.get("jti")
+    username = decoded.get("sub")
+    if not isinstance(jti, str) or not isinstance(username, str) or not username.strip() or _is_token_revoked(db, jti):
+        raise HTTPException(status_code=400, detail="Password reset link is invalid or has already been used.")
+
+    _validate_new_password(payload.new_password)
+
+    user = db.query(User).filter(func.lower(User.username) == username.strip().lower()).first()
+    if not user or not user.is_active:
+        raise HTTPException(status_code=400, detail="Invalid password reset request.")
+
+    sec = _get_or_create_security_state(db, user.username)
+    now = datetime.now(timezone.utc)
+    reset_exp = _as_utc(sec.reset_expires_at)
+    if sec.reset_token_jti != jti or (reset_exp is not None and reset_exp < now):
+        raise HTTPException(status_code=400, detail="Password reset link has expired, been superseded, or already used.")
+
+    user.password_hash = get_password_hash(payload.new_password)
+    user.updated_at = now
+    sec.reset_token_jti = None
+    sec.reset_expires_at = None
+    sec.failed_attempts = 0
+    sec.locked_until = None
+    sec.updated_at = now
+    _revoke_token(db, jti, token_type="password_reset", username=user.username, expires_at=now)
+    db.commit()
+    return {"status": "PASSWORD_RESET"}
+
+
+@router.post("/change-password")
+def change_password(
+    payload: ChangePasswordRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, str]:
+    """
+    POST /api/auth/change-password
+    Allows an authenticated user to change their password from Profile.
+    """
+    stored_hash = current_user.hashed_password or current_user.password_hash
+    if not verify_password(payload.current_password, stored_hash):
+        raise HTTPException(status_code=401, detail="Current password is incorrect.")
+    if payload.current_password == payload.new_password:
+        raise HTTPException(status_code=400, detail="New password must be different from your current password.")
+    _validate_new_password(payload.new_password)
+
+    now = datetime.now(timezone.utc)
+    current_user.password_hash = get_password_hash(payload.new_password)
+    current_user.updated_at = now
+    sec = _get_or_create_security_state(db, current_user.username)
+    sec.reset_token_jti = None
+    sec.reset_expires_at = None
+    sec.failed_attempts = 0
+    sec.locked_until = None
+    sec.updated_at = now
+    db.commit()
+    return {"status": "PASSWORD_CHANGED"}
+
+
+@router.post("/verify/request")
+def request_verification(
+    payload: VerificationRequestPayload,
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    POST /api/auth/verify/request
+    Generates a 6-digit verification code for email or phone verification.
+    """
+    target_username = payload.username.strip() if payload.username else None
+    if not target_username and token:
+        decoded = decode_token(token)
+        if _is_token_revoked(db, decoded.get("jti")):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
+        raw_sub = decoded.get("sub")
+        target_username = raw_sub if isinstance(raw_sub, str) else None
+    if not target_username:
+        raise HTTPException(status_code=400, detail="Username or authentication token required.")
+
+    channel = payload.channel.strip().lower()
+    if channel not in ("email", "phone"):
+        raise HTTPException(status_code=400, detail="Channel must be 'email' or 'phone'.")
+
+    user = db.query(User).filter(func.lower(User.username) == target_username.lower()).first()
+    code: Optional[str] = None
+    expires_in = RESET_TOKEN_EXPIRE_MINUTES * 60
+    if user and user.is_active:
+        code = f"{secrets.randbelow(1000000):06d}"
+        sec = _get_or_create_security_state(db, user.username)
+        sec.verification_code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        sec.verification_channel = channel
+        sec.verification_expires_at = datetime.now(timezone.utc) + timedelta(minutes=RESET_TOKEN_EXPIRE_MINUTES)
+        sec.updated_at = datetime.now(timezone.utc)
+        db.commit()
+
+    resp: Dict[str, Any] = {
+        "status": "VERIFICATION_SENT",
+        "channel": channel,
+        "expires_in_seconds": expires_in,
+    }
+    if _ENV != "production" and code is not None:
+        resp["verification_code"] = code
+    return resp
+
+
+@router.post("/verify/confirm")
+def confirm_verification(
+    payload: VerificationConfirmPayload,
+    token: Optional[str] = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    POST /api/auth/verify/confirm
+    Validates a 6-digit verification code and marks email or phone as verified.
+    """
+    target_username = payload.username.strip() if payload.username else None
+    if not target_username and token:
+        decoded = decode_token(token)
+        if _is_token_revoked(db, decoded.get("jti")):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Token has been revoked")
+        raw_sub = decoded.get("sub")
+        target_username = raw_sub if isinstance(raw_sub, str) else None
+    if not target_username:
+        raise HTTPException(status_code=400, detail="Username or authentication token required.")
+
+    user = db.query(User).filter(func.lower(User.username) == target_username.lower()).first()
+    if not user or not user.is_active:
+        raise HTTPException(status_code=400, detail="No active verification request found.")
+
+    sec = _get_or_create_security_state(db, user.username)
+    now = datetime.now(timezone.utc)
+    exp = _as_utc(sec.verification_expires_at)
+    if not sec.verification_code_hash or exp is None:
+        raise HTTPException(status_code=400, detail="No active verification request found.")
+
+    if sec.verification_channel and payload.channel.strip().lower() != sec.verification_channel.lower():
+        raise HTTPException(status_code=400, detail="Verification channel does not match active request.")
+
+    if exp < now:
+        raise HTTPException(status_code=400, detail="Verification code has expired.")
+
+    submitted_hash = hashlib.sha256(payload.code.strip().encode("utf-8")).hexdigest()
+    if not hmac.compare_digest(submitted_hash, sec.verification_code_hash):
+        sec.failed_attempts = (sec.failed_attempts or 0) + 1
+        sec.updated_at = now
+        if sec.failed_attempts >= AUTH_LOCKOUT_THRESHOLD:
+            sec.verification_code_hash = None
+            sec.verification_expires_at = None
+            db.commit()
+            raise HTTPException(status_code=429, detail="Too many invalid verification attempts. Request a new code.")
+        db.commit()
+        raise HTTPException(status_code=400, detail="Invalid verification code.")
+
+    channel = (sec.verification_channel or payload.channel).lower()
+    if channel == "phone":
+        sec.phone_verified = True
+    else:
+        sec.email_verified = True
+    sec.verification_code_hash = None
+    sec.verification_expires_at = None
+    sec.failed_attempts = 0
+    sec.updated_at = now
+    db.commit()
+    return {
+        "status": "VERIFIED",
+        "channel": channel,
+        "email_verified": bool(sec.email_verified),
+        "phone_verified": bool(sec.phone_verified),
+    }
+
+
+@router.post("/consent/withdraw")
+def withdraw_consent(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    POST /api/auth/consent/withdraw
+    Allows user to withdraw telemetry/data-sharing consent from Profile.
+    """
+    now = datetime.now(timezone.utc)
+    sec = _get_or_create_security_state(db, current_user.username)
+    sec.consent_withdrawn = True
+    sec.consent_withdrawn_at = now
+    sec.updated_at = now
+    if current_user.pseudonymous_id:
+        fp = (
+            db.query(FarmerProfileModel)
+            .filter(FarmerProfileModel.pseudonymous_id == current_user.pseudonymous_id)
+            .first()
+        )
+        if fp is not None:
+            fp.consent_given = False
+    db.commit()
+    return {"status": "CONSENT_WITHDRAWN", "consent_withdrawn": True}
+
+
+@router.post("/account/deactivate")
+@router.delete("/account")
+def deactivate_account(
+    payload: Optional[DeactivateAccountRequest] = Body(default=None),
+    token: Optional[str] = Depends(oauth2_scheme),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Dict[str, str]:
+    """
+    POST /api/auth/account/deactivate or DELETE /api/auth/account
+    Deactivates account, optionally withdraws farmer consent, and revokes active token.
+    """
+    if payload and payload.password:
+        stored_hash = current_user.hashed_password or current_user.password_hash
+        if not verify_password(payload.password, stored_hash):
+            raise HTTPException(status_code=401, detail="Password verification failed.")
+    elif payload is not None and not payload.confirm:
+        raise HTTPException(status_code=400, detail="Explicit confirmation required.")
+
+    now = datetime.now(timezone.utc)
+    current_user.is_active = False
+    current_user.updated_at = now
+
+    sec = _get_or_create_security_state(db, current_user.username)
+    if payload is None or payload.withdraw_consent:
+        sec.consent_withdrawn = True
+        sec.consent_withdrawn_at = now
+        if current_user.pseudonymous_id:
+            fp = (
+                db.query(FarmerProfileModel)
+                .filter(FarmerProfileModel.pseudonymous_id == current_user.pseudonymous_id)
+                .first()
+            )
+            if fp is not None:
+                fp.consent_given = False
+    sec.reset_token_jti = None
+    sec.reset_expires_at = None
+    sec.verification_code_hash = None
+    sec.verification_expires_at = None
+    sec.updated_at = now
+
+    if token:
+        try:
+            decoded = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+            _revoke_token(db, decoded.get("jti"), token_type="access", username=current_user.username, expires_at=now)
+        except Exception:
+            pass
+    db.commit()
+    return {"status": "ACCOUNT_DEACTIVATED"}
+
+
 @router.get("/me", response_model=UserProfile)
-def get_me(current_user: User = Depends(get_current_user)) -> UserProfile:
+def get_me(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> UserProfile:
     """
     GET /api/auth/me
     Returns profile information for the currently authenticated user.
     """
-    return UserProfile(
-        id=current_user.id or 1,
-        username=current_user.username,
-        role=current_user.role,
-        full_name=current_user.full_name,
-        phone_number=current_user.phone_number,
-        district=current_user.district,
-        is_active=current_user.is_active,
-        created_at=current_user.created_at.isoformat() if current_user.created_at else None,
-    )
+    return _build_user_profile(db, current_user)

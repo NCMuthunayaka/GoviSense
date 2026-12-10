@@ -1,0 +1,6 @@
+# Copy this template to mobile/android/key.properties (never commit key.properties or *.jks)
+storePassword=CHANGE_ME
+keyPassword=CHANGE_ME
+keyAlias=govisense
+storeFile=govisense-release.jks
+

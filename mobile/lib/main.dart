@@ -8,12 +8,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/config/app_config.dart';
+import 'core/monitoring/monitoring_service.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/app_theme.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await AppConfig.init();
+  await MonitoringService.instance.init();
   await AppLocale.instance.restore();
   await AuthRepository.instance.restore();
   runApp(const ProviderScope(child: MyApp()));

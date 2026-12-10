@@ -13,9 +13,9 @@ import json
 import logging
 import threading
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date
 from pathlib import Path
-from typing import Generator, Optional
+from typing import Generator, List, Optional
 
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
@@ -41,6 +41,7 @@ from govisense.db.models import (
     PlantingReportModel,
     UserModel,
     compute_sha256_hash,
+    ensure_security_tables,
     hash_password,
 )
 
@@ -452,13 +453,38 @@ def seed_market_prices(db: Session) -> None:
         logger.warning("Error seeding market prices: %s", e)
 
 
+def apply_migrations(eng: Engine, migrations_dir: Optional[Path] = None) -> List[str]:
+    """
+    Runs idempotent incremental SQL migrations from data/database/migrations/
+    and ensures auxiliary ORM tables exist on pre-existing databases.
+    """
+    applied: List[str] = []
+    ensure_security_tables(eng)
+    mig_dir = migrations_dir or (settings.db_schema_path.parent / "migrations")
+    if mig_dir.exists() and mig_dir.is_dir():
+        sql_files = sorted(mig_dir.glob("*.sql"))
+        if sql_files:
+            raw_conn = eng.raw_connection()
+            try:
+                raw_conn.autocommit = True
+                with raw_conn.cursor() as cur:
+                    for sql_file in sql_files:
+                        cur.execute(sql_file.read_text(encoding="utf-8"))
+                        applied.append(sql_file.name)
+            finally:
+                raw_conn.close()
+    return applied
+
+
 def init_db(engine: Optional[Engine] = None, schema_sql_path: Optional[Path] = None) -> None:
     """
-    Initializes PostgreSQL schema from data/database/db.sql and runs baseline seeders.
+    Initializes PostgreSQL schema from data/database/db.sql, applies idempotent
+    incremental migrations, and runs baseline seeders.
     """
     eng = engine or get_engine()
     PROCESSED_DATA_DIR.mkdir(parents=True, exist_ok=True)
     apply_db_sql_schema(eng, schema_sql_path=schema_sql_path)
+    apply_migrations(eng)
 
     with get_db_session() as db:
         seed_reference_extensions(db)

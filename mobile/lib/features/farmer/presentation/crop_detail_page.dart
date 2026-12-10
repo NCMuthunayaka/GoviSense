@@ -312,6 +312,53 @@ class CropDetailPage extends StatelessWidget {
                     ],
                   ),
                 ),
+                const SizedBox(height: 14),
+
+                // 5. Model Provenance & Trust Details
+                _buildCard(
+                  title: 'DATA INTEGRITY & MODEL TRUST',
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (crop.spiFormula.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Text(
+                            'SPI Formula: ${crop.spiFormula}',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      if (crop.demandBasis.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Text(
+                            'Demand Basis: ${crop.demandBasis}',
+                            style: const TextStyle(fontSize: 11, color: AppTheme.neutral600),
+                          ),
+                        ),
+                      Text(
+                        'Source: ${crop.sourceNote.isNotEmpty ? crop.sourceNote : 'DOA / CBSL / HARTI'}',
+                        style: const TextStyle(fontSize: 11, color: AppTheme.neutral600),
+                      ),
+                      if (crop.licence.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            'Licence: ${crop.licence}',
+                            style: const TextStyle(fontSize: 11, color: AppTheme.neutral600),
+                          ),
+                        ),
+                      if (crop.asOf.isNotEmpty || crop.modelVersion.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: Text(
+                            'As of ${crop.asOf.isNotEmpty ? crop.asOf : 'current'} · Model ${crop.modelVersion} · Data ${crop.dataVersion}',
+                            style: const TextStyle(fontSize: 10, color: AppTheme.neutral600),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ]),
             ),
           ),

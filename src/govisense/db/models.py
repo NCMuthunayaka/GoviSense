@@ -17,16 +17,17 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import threading
 import uuid
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Optional
+from decimal import Decimal
+from typing import Any, Dict, List, Optional, Union
 
 import bcrypt
 from sqlalchemy import (
     BigInteger,
     Boolean,
     CHAR,
-    CheckConstraint,
     Column,
     Date,
     DateTime,
@@ -34,7 +35,6 @@ from sqlalchemy import (
     ForeignKey,
     ForeignKeyConstraint,
     Identity,
-    Index,
     Integer,
     Numeric,
     SmallInteger,
@@ -43,7 +43,7 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import declarative_base, relationship
+from sqlalchemy.orm import Mapped, declarative_base, mapped_column, relationship
 
 from govisense.provenance import (
     compute_data_version,
@@ -281,12 +281,12 @@ class OfficerDesignationModel(Base):
 class OfficerModel(Base):
     __tablename__ = "officers"
 
-    officer_id = Column(String(50), primary_key=True)
-    name = Column(String(100), nullable=False)
-    district_id = Column(SmallInteger, ForeignKey("districts.district_id"), nullable=False)
-    division_id = Column(Integer, nullable=True)
-    designation_id = Column(SmallInteger, ForeignKey("officer_designations.designation_id"), nullable=False)
-    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    officer_id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    district_id: Mapped[int] = mapped_column(SmallInteger, ForeignKey("districts.district_id"), nullable=False)
+    division_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    designation_id: Mapped[int] = mapped_column(SmallInteger, ForeignKey("officer_designations.designation_id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
     __table_args__ = (
         ForeignKeyConstraint(["division_id", "district_id"], ["ds_divisions.division_id", "ds_divisions.district_id"]),
@@ -327,18 +327,18 @@ class OfficerModel(Base):
 class FarmerProfileModel(Base):
     __tablename__ = "farmer_profiles"
 
-    pseudonymous_id = Column(String(50), primary_key=True)
-    district_id = Column(SmallInteger, ForeignKey("districts.district_id"), nullable=False)
-    division_id = Column(Integer, nullable=True)
-    total_land_ha = Column(Numeric(8, 2), nullable=False)
-    irrigation_code = Column(String(30), ForeignKey("irrigation_types.irrigation_code"), nullable=False)
-    soil_code = Column(String(30), ForeignKey("soil_types.soil_code"), nullable=True)
-    soil_ph = Column(Numeric(3, 1), nullable=True)
-    consent_given = Column(Boolean, nullable=False)
-    consent_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
-    lang_code = Column(String(10), ForeignKey("languages.lang_code"), nullable=False, default="si")
-    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
-    updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    pseudonymous_id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    district_id: Mapped[int] = mapped_column(SmallInteger, ForeignKey("districts.district_id"), nullable=False)
+    division_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    total_land_ha: Mapped[Union[Decimal, float]] = mapped_column(Numeric(8, 2), nullable=False)
+    irrigation_code: Mapped[str] = mapped_column(String(30), ForeignKey("irrigation_types.irrigation_code"), nullable=False)
+    soil_code: Mapped[Optional[str]] = mapped_column(String(30), ForeignKey("soil_types.soil_code"), nullable=True)
+    soil_ph: Mapped[Optional[Union[Decimal, float]]] = mapped_column(Numeric(3, 1), nullable=True)
+    consent_given: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    lang_code: Mapped[str] = mapped_column(String(10), ForeignKey("languages.lang_code"), nullable=False, default="si")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
     __table_args__ = (
         ForeignKeyConstraint(["division_id", "district_id"], ["ds_divisions.division_id", "ds_divisions.district_id"]),
@@ -395,18 +395,18 @@ class FarmerProfileModel(Base):
 class UserModel(Base):
     __tablename__ = "users"
 
-    user_id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
-    username = Column(String(50), nullable=False)
-    password_hash = Column(String(255), nullable=False)
-    role_code = Column(String(20), ForeignKey("roles.role_code"), nullable=False)
-    pseudonymous_id = Column(String(50), ForeignKey("farmer_profiles.pseudonymous_id"), unique=True, nullable=True)
-    officer_id = Column(String(50), ForeignKey("officers.officer_id"), unique=True, nullable=True)
-    full_name = Column(String(128), nullable=True)
-    phone_number = Column(String(32), nullable=True)
-    is_active = Column(Boolean, nullable=False, default=True)
-    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
-    updated_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
-    last_login = Column(DateTime(timezone=True), nullable=True)
+    user_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    username: Mapped[str] = mapped_column(String(50), nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    role_code: Mapped[str] = mapped_column(String(20), ForeignKey("roles.role_code"), nullable=False)
+    pseudonymous_id: Mapped[Optional[str]] = mapped_column(String(50), ForeignKey("farmer_profiles.pseudonymous_id"), unique=True, nullable=True)
+    officer_id: Mapped[Optional[str]] = mapped_column(String(50), ForeignKey("officers.officer_id"), unique=True, nullable=True)
+    full_name: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    phone_number: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    last_login: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     farmer_profile = relationship("FarmerProfileModel", back_populates="user", lazy="joined")
     officer_profile = relationship("OfficerModel", back_populates="user", lazy="joined")
@@ -841,8 +841,8 @@ class EvaluationResultModel(Base):
 class PlantingReportFlagModel(Base):
     __tablename__ = "planting_report_flags"
 
-    report_id = Column(String(36), ForeignKey("planting_reports.report_id", ondelete="CASCADE"), primary_key=True)
-    flag_code = Column(String(50), primary_key=True)
+    report_id: Mapped[str] = mapped_column(String(36), ForeignKey("planting_reports.report_id", ondelete="CASCADE"), primary_key=True)
+    flag_code: Mapped[str] = mapped_column(String(50), primary_key=True)
 
     report = relationship("PlantingReportModel", back_populates="flag_rows")
 
@@ -850,24 +850,24 @@ class PlantingReportFlagModel(Base):
 class PlantingReportModel(Base):
     __tablename__ = "planting_reports"
 
-    report_id = Column(String(36), primary_key=True, default=lambda: f"REP-{uuid.uuid4().hex[:8].upper()}")
-    pseudonymous_id = Column(String(50), ForeignKey("farmer_profiles.pseudonymous_id"), nullable=False)
-    crop_id = Column(String(50), ForeignKey("crops.crop_id"), nullable=False)
-    season_id = Column(SmallInteger, ForeignKey("seasons.season_id"), nullable=False)
-    planned_area_ha = Column(Numeric(8, 2), nullable=False)
-    actual_area_ha = Column(Numeric(8, 2), nullable=True)
-    irrigation_code = Column(String(30), ForeignKey("irrigation_types.irrigation_code"), nullable=False, default="irrigated")
-    planting_date = Column(Date, nullable=True)
-    expected_harvest_date = Column(Date, nullable=True)
-    recommended_crop_shown = Column(String(50), ForeignKey("crops.crop_id"), nullable=True)
-    reason = Column(Text, nullable=True)
-    expected_price_rs_kg = Column(Numeric(10, 2), nullable=True)
-    consent_given = Column(Boolean, nullable=False)
-    app_version = Column(String(20), nullable=False, default="1.0.0")
-    lang_code = Column(String(10), ForeignKey("languages.lang_code"), nullable=False, default="si")
-    source = Column(String(30), nullable=False, default="farmer_report")
-    notes = Column(Text, nullable=True)
-    submitted_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    report_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: f"REP-{uuid.uuid4().hex[:8].upper()}")
+    pseudonymous_id: Mapped[str] = mapped_column(String(50), ForeignKey("farmer_profiles.pseudonymous_id"), nullable=False)
+    crop_id: Mapped[str] = mapped_column(String(50), ForeignKey("crops.crop_id"), nullable=False)
+    season_id: Mapped[int] = mapped_column(SmallInteger, ForeignKey("seasons.season_id"), nullable=False)
+    planned_area_ha: Mapped[Union[Decimal, float]] = mapped_column(Numeric(8, 2), nullable=False)
+    actual_area_ha: Mapped[Optional[Union[Decimal, float]]] = mapped_column(Numeric(8, 2), nullable=True)
+    irrigation_code: Mapped[str] = mapped_column(String(30), ForeignKey("irrigation_types.irrigation_code"), nullable=False, default="irrigated")
+    planting_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    expected_harvest_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    recommended_crop_shown: Mapped[Optional[str]] = mapped_column(String(50), ForeignKey("crops.crop_id"), nullable=True)
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    expected_price_rs_kg: Mapped[Optional[Union[Decimal, float]]] = mapped_column(Numeric(10, 2), nullable=True)
+    consent_given: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    app_version: Mapped[str] = mapped_column(String(20), nullable=False, default="1.0.0")
+    lang_code: Mapped[str] = mapped_column(String(10), ForeignKey("languages.lang_code"), nullable=False, default="si")
+    source: Mapped[str] = mapped_column(String(30), nullable=False, default="farmer_report")
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
     farmer = relationship("FarmerProfileModel", back_populates="planting_reports", lazy="joined")
     season_rel = relationship("SeasonModel", lazy="joined")
@@ -947,8 +947,8 @@ class PlantingReportModel(Base):
 class HarvestReportFlagModel(Base):
     __tablename__ = "harvest_report_flags"
 
-    harvest_id = Column(String(36), ForeignKey("harvest_reports.harvest_id", ondelete="CASCADE"), primary_key=True)
-    flag_code = Column(String(50), primary_key=True)
+    harvest_id: Mapped[str] = mapped_column(String(36), ForeignKey("harvest_reports.harvest_id", ondelete="CASCADE"), primary_key=True)
+    flag_code: Mapped[str] = mapped_column(String(50), primary_key=True)
 
     harvest = relationship("HarvestReportModel", back_populates="flag_rows")
 
@@ -956,8 +956,8 @@ class HarvestReportFlagModel(Base):
 class HarvestReportProblemModel(Base):
     __tablename__ = "harvest_report_problems"
 
-    harvest_id = Column(String(36), ForeignKey("harvest_reports.harvest_id", ondelete="CASCADE"), primary_key=True)
-    problem_code = Column(String(50), primary_key=True)
+    harvest_id: Mapped[str] = mapped_column(String(36), ForeignKey("harvest_reports.harvest_id", ondelete="CASCADE"), primary_key=True)
+    problem_code: Mapped[str] = mapped_column(String(50), primary_key=True)
 
     harvest = relationship("HarvestReportModel", back_populates="problem_rows")
 
@@ -965,19 +965,19 @@ class HarvestReportProblemModel(Base):
 class HarvestReportModel(Base):
     __tablename__ = "harvest_reports"
 
-    harvest_id = Column(String(36), primary_key=True, default=lambda: f"HVST-{uuid.uuid4().hex[:8].upper()}")
-    planting_report_id = Column(String(36), ForeignKey("planting_reports.report_id"), nullable=False)
-    area_harvested_ha = Column(Numeric(8, 2), nullable=False)
-    harvest_date = Column(Date, nullable=True)
-    harvest_quantity_kg = Column(Float, nullable=False)
-    loss_kg = Column(Float, nullable=False, default=0.0)
-    quantity_sold_kg = Column(Float, nullable=False, default=0.0)
-    quantity_stored_kg = Column(Float, nullable=False, default=0.0)
-    sale_price_rs_kg = Column(Numeric(10, 2), nullable=True)
-    channel_code = Column(String(30), ForeignKey("sale_channels.channel_code"), nullable=True)
-    sale_month = Column(SmallInteger, nullable=True)
-    notes = Column(Text, nullable=True)
-    submitted_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    harvest_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: f"HVST-{uuid.uuid4().hex[:8].upper()}")
+    planting_report_id: Mapped[str] = mapped_column(String(36), ForeignKey("planting_reports.report_id"), nullable=False)
+    area_harvested_ha: Mapped[Union[Decimal, float]] = mapped_column(Numeric(8, 2), nullable=False)
+    harvest_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    harvest_quantity_kg: Mapped[float] = mapped_column(Float, nullable=False)
+    loss_kg: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    quantity_sold_kg: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    quantity_stored_kg: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    sale_price_rs_kg: Mapped[Optional[Union[Decimal, float]]] = mapped_column(Numeric(10, 2), nullable=True)
+    channel_code: Mapped[Optional[str]] = mapped_column(String(30), ForeignKey("sale_channels.channel_code"), nullable=True)
+    sale_month: Mapped[Optional[int]] = mapped_column(SmallInteger, nullable=True)
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    submitted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
     planting_report = relationship("PlantingReportModel", back_populates="harvest_reports", lazy="joined")
     flag_rows = relationship("HarvestReportFlagModel", back_populates="harvest", cascade="all, delete-orphan", lazy="joined")
@@ -1150,10 +1150,10 @@ class DecisionRecordModel(Base):
 class AlertTranslationModel(Base):
     __tablename__ = "alert_translations"
 
-    alert_id = Column(String(36), ForeignKey("alerts.alert_id", ondelete="CASCADE"), primary_key=True)
-    lang_code = Column(String(10), ForeignKey("languages.lang_code"), primary_key=True)
-    title = Column(String(255), nullable=False)
-    message = Column(Text, nullable=False)
+    alert_id: Mapped[str] = mapped_column(String(36), ForeignKey("alerts.alert_id", ondelete="CASCADE"), primary_key=True)
+    lang_code: Mapped[str] = mapped_column(String(10), ForeignKey("languages.lang_code"), primary_key=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
 
     alert = relationship("AlertModel", back_populates="translations")
 
@@ -1161,19 +1161,19 @@ class AlertTranslationModel(Base):
 class AlertModel(Base):
     __tablename__ = "alerts"
 
-    alert_id = Column(String(36), primary_key=True, default=lambda: f"ALT-{uuid.uuid4().hex[:8].upper()}")
-    crop_id = Column(String(50), ForeignKey("crops.crop_id"), nullable=False)
-    district_id = Column(SmallInteger, ForeignKey("districts.district_id"), nullable=False)
-    season_id = Column(SmallInteger, ForeignKey("seasons.season_id"), nullable=True)
-    month = Column(Date, nullable=True)
-    type_code = Column(String(30), ForeignKey("alert_types.type_code"), nullable=False)
-    severity = Column(String(20), ForeignKey("severity_levels.severity_code"), nullable=False, default="warning")
-    message_key = Column(String(100), nullable=False)
-    params = Column(JSONB, nullable=False, default=dict)
-    run_id = Column(String(36), ForeignKey("runs.run_id"), nullable=True)
-    target_role = Column(String(20), ForeignKey("roles.role_code"), nullable=True)
-    status = Column(String(20), nullable=False, default="active")
-    created_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    alert_id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: f"ALT-{uuid.uuid4().hex[:8].upper()}")
+    crop_id: Mapped[str] = mapped_column(String(50), ForeignKey("crops.crop_id"), nullable=False)
+    district_id: Mapped[int] = mapped_column(SmallInteger, ForeignKey("districts.district_id"), nullable=False)
+    season_id: Mapped[Optional[int]] = mapped_column(SmallInteger, ForeignKey("seasons.season_id"), nullable=True)
+    month: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    type_code: Mapped[str] = mapped_column(String(30), ForeignKey("alert_types.type_code"), nullable=False)
+    severity: Mapped[str] = mapped_column(String(20), ForeignKey("severity_levels.severity_code"), nullable=False, default="warning")
+    message_key: Mapped[str] = mapped_column(String(100), nullable=False)
+    params: Mapped[Dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
+    run_id: Mapped[Optional[str]] = mapped_column(String(36), ForeignKey("runs.run_id"), nullable=True)
+    target_role: Mapped[Optional[str]] = mapped_column(String(20), ForeignKey("roles.role_code"), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
 
     run = relationship("PipelineRunModel", back_populates="alerts")
     district_rel = relationship("DistrictModel", lazy="joined")
@@ -1237,11 +1237,11 @@ class AlertModel(Base):
 class AlertStatusModel(Base):
     __tablename__ = "alert_status"
 
-    id = Column(BigInteger, Identity(always=True), primary_key=True)
-    alert_id = Column(String(36), ForeignKey("alerts.alert_id", ondelete="CASCADE"), nullable=False)
-    user_id = Column(String(36), ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False)
-    read_at = Column(DateTime(timezone=True), nullable=True)
-    acknowledged_at = Column(DateTime(timezone=True), nullable=True)
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    alert_id: Mapped[str] = mapped_column(String(36), ForeignKey("alerts.alert_id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False)
+    read_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    acknowledged_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (UniqueConstraint("alert_id", "user_id", name="uq_alert_user"),)
 
@@ -1266,14 +1266,14 @@ class AlertStatusModel(Base):
 class AlertQuestionModel(Base):
     __tablename__ = "alert_questions"
 
-    question_id = Column(BigInteger, Identity(always=True), primary_key=True)
-    alert_id = Column(String(36), ForeignKey("alerts.alert_id", ondelete="CASCADE"), nullable=False)
-    user_id = Column(String(36), ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False)
-    question = Column(Text, nullable=False)
-    asked_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
-    answered_by = Column(String(50), ForeignKey("officers.officer_id"), nullable=True)
-    officer_response = Column(Text, nullable=True)
-    responded_at = Column(DateTime(timezone=True), nullable=True)
+    question_id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    alert_id: Mapped[str] = mapped_column(String(36), ForeignKey("alerts.alert_id", ondelete="CASCADE"), nullable=False)
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    asked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    answered_by: Mapped[Optional[str]] = mapped_column(String(50), ForeignKey("officers.officer_id"), nullable=True)
+    officer_response: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    responded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     alert = relationship("AlertModel", back_populates="questions")
     user = relationship("UserModel", back_populates="alert_questions", foreign_keys=[user_id])
@@ -1290,6 +1290,106 @@ class AuditLogModel(Base):
     old_data = Column(JSONB, nullable=True)
     new_data = Column(JSONB, nullable=True)
     changed_at = Column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class RevokedTokenModel(Base):
+    __tablename__ = "revoked_tokens"
+
+    jti: Mapped[str] = mapped_column(String(64), primary_key=True)
+    token_type: Mapped[str] = mapped_column(String(24), nullable=False, default="refresh")
+    username: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    revoked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class UserSecurityStateModel(Base):
+    __tablename__ = "user_security_state"
+
+    username: Mapped[str] = mapped_column(String(128), primary_key=True)
+    email_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    phone_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    verification_code_hash: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    verification_channel: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    verification_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    reset_token_jti: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    reset_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    terms_accepted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    terms_accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    privacy_accepted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    privacy_accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    consent_withdrawn: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    consent_withdrawn_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    officer_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    failed_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    locked_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class DeviceTokenModel(Base):
+    __tablename__ = "device_tokens"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    username: Mapped[str] = mapped_column(String(128), nullable=False)
+    device_token: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    platform: Mapped[str] = mapped_column(String(24), nullable=False, default="android")
+    alerts_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    market_alerts: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    weather_alerts: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    officer_alerts: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class ClientTelemetryModel(Base):
+    __tablename__ = "monitoring_events"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    severity: Mapped[str] = mapped_column(String(16), nullable=False, default="info")
+    source: Mapped[str] = mapped_column(String(48), nullable=False, default="mobile")
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    details: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+class UserSurveyModel(Base):
+    __tablename__ = "user_surveys"
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    username: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    role_code: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    rating: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    category: Mapped[str] = mapped_column(String(48), nullable=False, default="general")
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    app_version: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+
+
+_SECURITY_TABLES_LOCK = threading.Lock()
+_ENSURED_SECURITY_BINDS: set[str] = set()
+
+
+def ensure_security_tables(bind: Any) -> None:
+    """Create auxiliary runtime security, push token, monitoring, and survey tables once per bind."""
+    if bind is None:
+        return
+    key = str(getattr(bind, "url", id(bind)))
+    if key in _ENSURED_SECURITY_BINDS:
+        return
+    with _SECURITY_TABLES_LOCK:
+        if key in _ENSURED_SECURITY_BINDS:
+            return
+        Base.metadata.create_all(
+            bind=bind,
+            tables=[
+                RevokedTokenModel.__table__,
+                UserSecurityStateModel.__table__,
+                DeviceTokenModel.__table__,
+                ClientTelemetryModel.__table__,
+                UserSurveyModel.__table__,
+            ],
+            checkfirst=True,
+        )
+        _ENSURED_SECURITY_BINDS.add(key)
 
 
 # Backward compatibility aliases

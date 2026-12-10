@@ -18,9 +18,10 @@ import logging
 import threading
 import time
 
-from fastapi import FastAPI, Query, HTTPException, Depends, status
+from fastapi import FastAPI, Query, HTTPException, Depends, status, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from typing import List, Optional, Dict, Any
 from datetime import datetime, timezone
 import uuid
@@ -243,6 +244,72 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+_SERVER_STARTED_AT = time.monotonic()
+_MAX_REQUEST_BYTES = int(os.getenv("MAX_REQUEST_BYTES", str(2 * 1024 * 1024)))  # 2 MB
+_MONITORING_LOCK = threading.Lock()
+_MONITORING_METRICS: Dict[str, Any] = {
+    "total_requests": 0,
+    "error_4xx": 0,
+    "error_5xx": 0,
+    "latency_ms_sum": 0.0,
+    "latency_ms_max": 0.0,
+}
+
+
+@app.middleware("http")
+async def security_and_monitoring_middleware(request: Request, call_next):
+    content_length = request.headers.get("content-length")
+    if content_length and content_length.isdigit() and int(content_length) > _MAX_REQUEST_BYTES:
+        return JSONResponse(
+            status_code=413,
+            content={"detail": f"Request payload exceeds maximum limit ({_MAX_REQUEST_BYTES} bytes)."},
+        )
+
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        with _MONITORING_LOCK:
+            _MONITORING_METRICS["total_requests"] += 1
+            _MONITORING_METRICS["error_5xx"] += 1
+        raise
+
+    elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+    with _MONITORING_LOCK:
+        _MONITORING_METRICS["total_requests"] += 1
+        _MONITORING_METRICS["latency_ms_sum"] += elapsed_ms
+        if elapsed_ms > _MONITORING_METRICS["latency_ms_max"]:
+            _MONITORING_METRICS["latency_ms_max"] = elapsed_ms
+        if 400 <= response.status_code < 500:
+            _MONITORING_METRICS["error_4xx"] += 1
+        elif response.status_code >= 500:
+            _MONITORING_METRICS["error_5xx"] += 1
+
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    if request.url.path.startswith("/api/auth/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
+class ClientTelemetryPayload(BaseModel):
+    event_type: str = Field(..., max_length=48)
+    severity: str = Field(default="info", max_length=16)
+    source: str = Field(default="mobile", max_length=48)
+    message: str = Field(..., max_length=1000)
+    details: Optional[Dict[str, Any]] = None
+    consent_given: bool = True
+
+
+class UserSurveyPayload(BaseModel):
+    rating: int = Field(..., ge=1, le=5)
+    category: str = Field(default="general", max_length=48)
+    comment: Optional[str] = Field(default=None, max_length=1000)
+    app_version: Optional[str] = Field(default=None, max_length=32)
+    username: Optional[str] = Field(default=None, max_length=128)
+    role: Optional[str] = Field(default=None, max_length=20)
+
 # Mount modular routers
 app.include_router(jwt_auth_router)
 app.include_router(auth_router)
@@ -281,8 +348,21 @@ def health():
     except Exception:
         data_age_days = 15
 
+    with _MONITORING_LOCK:
+        total_req = _MONITORING_METRICS["total_requests"]
+        avg_ms = round(_MONITORING_METRICS["latency_ms_sum"] / total_req, 2) if total_req else 0.0
+        metrics_snap = {
+            "total_requests": total_req,
+            "error_4xx": _MONITORING_METRICS["error_4xx"],
+            "error_5xx": _MONITORING_METRICS["error_5xx"],
+            "avg_latency_ms": avg_ms,
+            "max_latency_ms": _MONITORING_METRICS["latency_ms_max"],
+        }
+
     return {
         "status": "ok",
+        "environment": os.getenv("GOVISENSE_ENV", "development"),
+        "uptime_seconds": round(time.monotonic() - _SERVER_STARTED_AT, 1),
         "active_database": dialect,
         "dialect": dialect,
         "is_fallback": is_fallback,
@@ -292,6 +372,7 @@ def health():
         "git_commit": g_commit,
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "models_loaded": len(a1_models) == 2,
+        "request_metrics": metrics_snap,
         "database": {
             "status": "connected",
             "dialect": dialect,
@@ -299,6 +380,135 @@ def health():
             "primary_configured": "postgresql" if "postgresql" in str(settings.database_url) else dialect,
             "url_configured": bool(settings.database_url),
         }
+    }
+
+
+@app.post("/api/monitoring/client-event")
+def record_client_telemetry(payload: ClientTelemetryPayload):
+    """Non-sensitive client crash, latency, and sync-failure telemetry receiver."""
+    if not payload.consent_given:
+        return {"status": "SKIPPED_NO_CONSENT"}
+    from govisense.db.models import ClientTelemetryModel, ensure_security_tables
+    try:
+        with get_session() as db:
+            ensure_security_tables(db.get_bind())
+            db.add(
+                ClientTelemetryModel(
+                    event_type=payload.event_type,
+                    severity=payload.severity,
+                    source=payload.source,
+                    message=payload.message,
+                    details=payload.details or {},
+                )
+            )
+            db.commit()
+    except Exception as exc:
+        logger.warning("Monitoring event persistence failed: %s", exc)
+    return {"status": "RECORDED"}
+
+
+@app.get("/api/monitoring/summary", dependencies=[Depends(require_officer)])
+def get_monitoring_summary(limit: int = Query(50, ge=1, le=200)):
+    """Officer/Admin release health & API error/latency summary."""
+    from govisense.db.models import ClientTelemetryModel, ensure_security_tables
+    events = []
+    try:
+        with get_session() as db:
+            ensure_security_tables(db.get_bind())
+            rows = (
+                db.query(ClientTelemetryModel)
+                .order_by(ClientTelemetryModel.created_at.desc())
+                .limit(limit)
+                .all()
+            )
+            events = [
+                {
+                    "id": r.id,
+                    "event_type": r.event_type,
+                    "severity": r.severity,
+                    "source": r.source,
+                    "message": r.message,
+                    "details": r.details or {},
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
+                }
+                for r in rows
+            ]
+    except Exception:
+        events = []
+
+    with _MONITORING_LOCK:
+        total_req = _MONITORING_METRICS["total_requests"]
+        metrics = {
+            "total_requests": total_req,
+            "error_4xx": _MONITORING_METRICS["error_4xx"],
+            "error_5xx": _MONITORING_METRICS["error_5xx"],
+            "avg_latency_ms": round(_MONITORING_METRICS["latency_ms_sum"] / total_req, 2) if total_req else 0.0,
+            "max_latency_ms": _MONITORING_METRICS["latency_ms_max"],
+        }
+    return {
+        "status": "ok",
+        "uptime_seconds": round(time.monotonic() - _SERVER_STARTED_AT, 1),
+        "metrics": metrics,
+        "recent_events": events,
+    }
+
+
+@app.get("/api/app/status")
+def get_app_status():
+    """
+    Mobile P1 app-lifecycle status endpoint:
+    Returns minimum supported client version, maintenance mode banner,
+    active incident banner, and official support contact details.
+    """
+    min_ver = os.getenv("GOVISENSE_MIN_MOBILE_VERSION", "1.0.0").strip()
+    latest_ver = os.getenv("GOVISENSE_LATEST_MOBILE_VERSION", "1.0.0").strip()
+    force_update = os.getenv("GOVISENSE_FORCE_UPDATE", "false").strip().lower() in ("1", "true", "yes")
+    maintenance_mode = os.getenv("GOVISENSE_MAINTENANCE_MODE", "false").strip().lower() in ("1", "true", "yes")
+    maintenance_banner = os.getenv("GOVISENSE_MAINTENANCE_MESSAGE", "").strip() or (
+        "Scheduled maintenance in progress. Offline reports remain saved locally." if maintenance_mode else None
+    )
+    incident_banner = os.getenv("GOVISENSE_INCIDENT_BANNER", "").strip() or None
+    return {
+        "status": "maintenance" if maintenance_mode else "ok",
+        "min_supported_version": min_ver,
+        "latest_version": latest_ver,
+        "force_update": force_update,
+        "maintenance_mode": maintenance_mode,
+        "maintenance_banner": maintenance_banner,
+        "incident_banner": incident_banner,
+        "support": {
+            "email": os.getenv("GOVISENSE_SUPPORT_EMAIL", "support@govisense.lk"),
+            "phone": os.getenv("GOVISENSE_SUPPORT_PHONE", "+94 11 269 4231"),
+            "hours": "Mon-Fri 08:30-16:30 SLST",
+        },
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@app.post("/api/feedback/survey")
+def submit_user_survey(payload: UserSurveyPayload):
+    """P1 in-app user feedback & pilot usability survey endpoint."""
+    from govisense.db.models import UserSurveyModel, ensure_security_tables
+    try:
+        with get_session() as db:
+            ensure_security_tables(db.get_bind())
+            db.add(
+                UserSurveyModel(
+                    username=payload.username,
+                    role_code=payload.role,
+                    rating=payload.rating,
+                    category=payload.category.strip().lower(),
+                    comment=payload.comment,
+                    app_version=payload.app_version,
+                )
+            )
+            db.commit()
+    except Exception as exc:
+        logger.warning("Survey persistence failed: %s", exc)
+    return {
+        "status": "RECORDED",
+        "rating": payload.rating,
+        "category": payload.category.strip().lower(),
     }
 
 

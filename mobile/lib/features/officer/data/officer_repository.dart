@@ -21,16 +21,60 @@ class MonthlySupplyPoint {
   final double spi;
 }
 
+class GapTimelineEntry {
+  const GapTimelineEntry({
+    required this.cropId,
+    required this.cropName,
+    required this.season,
+    required this.targetPeriod,
+    required this.decisionDeadline,
+    required this.daysRemaining,
+    required this.importLeadWeeks,
+    required this.gapMidMt,
+    required this.gapBestMt,
+    required this.gapWorstMt,
+    required this.recommendedAction,
+    required this.status,
+    this.options = const [],
+  });
+
+  final String cropId;
+  final String cropName;
+  final String season;
+  final String targetPeriod;
+  final String decisionDeadline;
+  final int daysRemaining;
+  final int importLeadWeeks;
+  final double gapMidMt;
+  final double gapBestMt;
+  final double gapWorstMt;
+  final String recommendedAction;
+  final String status;
+  final List<Map<String, dynamic>> options;
+}
+
 class AdoptionRow {
   const AdoptionRow({
     required this.crop,
     required this.recommendedHa,
     required this.reportedHa,
+    this.adherencePct,
+    this.harvestReportsCount = 0,
+    this.totalHarvestKg = 0,
+    this.avgYieldMtHa,
+    this.avgSalePriceRsKg,
+    this.dataAvailable = true,
   });
 
   final String crop;
   final double recommendedHa;
   final double reportedHa;
+  final double? adherencePct;
+  final int harvestReportsCount;
+  final double totalHarvestKg;
+  final double? avgYieldMtHa;
+  final double? avgSalePriceRsKg;
+  final bool dataAvailable;
 }
 
 class OfficerDecision {
@@ -65,10 +109,15 @@ class OfficerRepository extends ChangeNotifier {
   bool simulating = false;
   bool savingDecision = false;
   bool loadingAdoption = false;
+  bool loadingDecisions = false;
+  bool loadingTimeline = false;
+  bool loadingSources = false;
   String? forecastError;
   String? adoptionError;
   String? simulationError;
   String? decisionError;
+  String? decisionsError;
+  String? timelineError;
   String? modelVersion;
   String? dataVersion;
   String? forecastNote;
@@ -76,9 +125,24 @@ class OfficerRepository extends ChangeNotifier {
   double? simulatedSpi;
   double? simulatedGap;
   double? _baselineSupply;
+  String _selectedCrop = 'big_onion';
+  double? _customImportVolumeMt;
+  double? _customLossPct;
   List<MonthlySupplyPoint> _points = [];
   List<AdoptionRow> _adoptionRows = [];
+  List<GapTimelineEntry> _timelines = [];
+  List<Map<String, dynamic>> _catalogueEntries = [];
+  Map<String, dynamic>? _sourcesSummary;
+  List<Map<String, dynamic>> _scoreboard = [];
   final List<OfficerDecision> _decisions = [];
+
+  String get selectedCrop => _selectedCrop;
+  double? get customImportVolumeMt => _customImportVolumeMt;
+  double? get customLossPct => _customLossPct;
+  List<GapTimelineEntry> get timelines => List.unmodifiable(_timelines);
+  List<Map<String, dynamic>> get catalogueEntries => List.unmodifiable(_catalogueEntries);
+  Map<String, dynamic>? get sourcesSummary => _sourcesSummary;
+  List<Map<String, dynamic>> get scoreboard => List.unmodifiable(_scoreboard);
   bool get hasSimulation =>
       simulatedSupply != null && !simulating && simulationError == null;
 
@@ -94,13 +158,13 @@ class OfficerRepository extends ChangeNotifier {
     try {
       final response = await _client.get<Map<String, dynamic>>(
         '/api/forecasts/latest',
-        queryParameters: {'crop': 'big_onion'},
+        queryParameters: {'crop': _selectedCrop},
       );
       final data = response.data!;
       if (data['data_available'] == false) {
         throw const FormatException('No forecast available');
       }
-      final crop = (data['crops'] as Map)['big_onion'] as Map;
+      final crop = (data['crops'] as Map)[_selectedCrop] as Map;
       final series = crop['monthly_series'] as List;
       final parsed = series.map((item) {
         final row = item as Map;
@@ -153,9 +217,12 @@ class OfficerRepository extends ChangeNotifier {
       final response = await _client.post<Map<String, dynamic>>(
         '/api/simulate',
         data: {
-          'crop': 'big_onion',
+          'crop': _selectedCrop,
           if (requestedArea > 0) 'custom_planted_extent_ha': requestedArea,
           if (requestedYield > 0) 'custom_yield_mt_ha': requestedYield,
+          if (_customImportVolumeMt != null)
+            'custom_import_volume_mt': _customImportVolumeMt,
+          if (_customLossPct != null) 'custom_loss_pct': _customLossPct,
         },
       );
       final data = response.data!;
@@ -215,9 +282,25 @@ class OfficerRepository extends ChangeNotifier {
 
   List<OfficerDecision> get decisions => List.unmodifiable(_decisions);
 
-  void updateWhatIf({required double area, required double yieldValue}) {
+  void setSelectedCrop(String cropId) {
+    if (_selectedCrop == cropId) return;
+    _selectedCrop = cropId;
+    _baselineSupply = null;
+    loadForecast();
+    simulate();
+    _changed();
+  }
+
+  void updateWhatIf({
+    required double area,
+    required double yieldValue,
+    double? importVolumeMt,
+    double? lossPct,
+  }) {
     _area = area;
     _yieldValue = yieldValue;
+    if (importVolumeMt != null) _customImportVolumeMt = importVolumeMt;
+    if (lossPct != null) _customLossPct = lossPct;
     // Invalidate in-flight results as soon as the inputs change.
     ++_simulationGeneration;
     simulatedSupply = null;
@@ -233,6 +316,8 @@ class OfficerRepository extends ChangeNotifier {
   void resetWhatIf() {
     _area = 0;
     _yieldValue = 0;
+    _customImportVolumeMt = null;
+    _customLossPct = null;
     simulatedSupply = null;
     simulatedSpi = null;
     simulatedGap = null;
@@ -289,34 +374,157 @@ class OfficerRepository extends ChangeNotifier {
     return List.unmodifiable(_adoptionRows);
   }
 
+  Future<void> loadTimeline() async {
+    if (loadingTimeline) return;
+    loadingTimeline = true;
+    timelineError = null;
+    _changed();
+    try {
+      final res = await _client.get<Map<String, dynamic>>(
+        '/api/forecasts/gap-timeline',
+      );
+      final root = res.data!;
+      final raw = root['timelines'] as List? ?? const [];
+      _timelines = raw.whereType<Map>().map((item) {
+        final m = Map<String, dynamic>.from(item);
+        return GapTimelineEntry(
+          cropId: m['crop_id']?.toString() ?? '',
+          cropName: m['crop_name']?.toString() ?? m['crop_id']?.toString() ?? '',
+          season: m['season']?.toString() ?? '',
+          targetPeriod: m['target_period']?.toString() ?? '',
+          decisionDeadline: m['decision_deadline']?.toString() ?? '',
+          daysRemaining: (m['days_remaining'] as num?)?.toInt() ?? 0,
+          importLeadWeeks: (m['import_lead_weeks'] as num?)?.toInt() ?? 0,
+          gapMidMt: (m['gap_mid_mt'] as num?)?.toDouble() ?? 0,
+          gapBestMt: (m['gap_best_mt'] as num?)?.toDouble() ?? 0,
+          gapWorstMt: (m['gap_worst_mt'] as num?)?.toDouble() ?? 0,
+          recommendedAction: m['recommended_action']?.toString() ?? '',
+          status: m['status']?.toString() ?? 'Monitoring',
+          options: (m['options'] as List? ?? const [])
+              .whereType<Map>()
+              .map((o) => Map<String, dynamic>.from(o))
+              .toList(),
+        );
+      }).toList();
+    } catch (_) {
+      if (!_disposed) {
+        timelineError = 'Unable to load gap & import timeline. Check connection.';
+      }
+    } finally {
+      loadingTimeline = false;
+      _changed();
+    }
+  }
+
+  Future<void> loadDecisions() async {
+    if (loadingDecisions) return;
+    loadingDecisions = true;
+    decisionsError = null;
+    _changed();
+    try {
+      dynamic resData;
+      try {
+        final r1 = await _client.get<dynamic>('/api/decisions');
+        resData = r1.data;
+      } catch (_) {
+        final r2 = await _client.get<dynamic>('/api/history/decisions');
+        resData = r2.data;
+      }
+      if (resData is List) {
+        final loaded = resData.whereType<Map>().map((item) {
+          final m = Map<String, dynamic>.from(item);
+          final assump = m['assumptions'];
+          final assumpText = assump is Map
+              ? assump.entries.map((e) => '${e.key}: ${e.value}').join('; ')
+              : (m['rationale']?.toString() ?? '');
+          return OfficerDecision(
+            id: m['decision_id']?.toString() ?? '',
+            runId: m['run_id']?.toString() ?? '',
+            decision: m['rationale']?.toString() ??
+                '${m['action_type'] ?? 'Action'} (${m['crop_id'] ?? ''})',
+            date: m['timestamp']?.toString() ?? m['decided_at']?.toString() ?? '',
+            assumptions: assumpText,
+            recordHash: (m['record_hash'] ?? m['hash'])?.toString() ?? '',
+          );
+        }).where((d) => d.id.isNotEmpty).toList();
+        if (!_disposed) {
+          _decisions
+            ..clear()
+            ..addAll(loaded);
+        }
+      }
+    } catch (_) {
+      if (!_disposed) {
+        decisionsError = 'Unable to refresh server decision ledger.';
+      }
+    } finally {
+      loadingDecisions = false;
+      _changed();
+    }
+  }
+
+  Future<void> loadDataSources() async {
+    if (loadingSources) return;
+    loadingSources = true;
+    _changed();
+    try {
+      try {
+        final cRes = await _client.get<dynamic>('/api/catalogue');
+        if (cRes.data is List) {
+          _catalogueEntries = (cRes.data as List)
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList();
+        }
+      } catch (_) {}
+      try {
+        final sRes = await _client.get<Map<String, dynamic>>(
+          '/api/catalogue/sources-summary',
+        );
+        if (sRes.data != null) {
+          _sourcesSummary = Map<String, dynamic>.from(sRes.data!);
+        }
+      } catch (_) {}
+      try {
+        final eRes = await _client.get<Map<String, dynamic>>(
+          '/api/evaluation/scoreboard',
+        );
+        final sb = eRes.data?['scoreboard'];
+        if (sb is List) {
+          _scoreboard = sb
+              .whereType<Map>()
+              .map((m) => Map<String, dynamic>.from(m))
+              .toList();
+        }
+      } catch (_) {}
+    } finally {
+      loadingSources = false;
+      _changed();
+    }
+  }
+
   Future<void> loadAdoption() async {
     if (loadingAdoption) return;
     loadingAdoption = true;
     adoptionError = null;
     _changed();
     try {
+      final loaded = <AdoptionRow>[];
       final response = await _client.get<Map<String, dynamic>>(
         '/api/adoption/summary',
         queryParameters: {'crop_id': 'big_onion', 'season': 'Maha 2025/2026'},
       );
-      final data = response.data!;
-      final acreage = data['acreage'];
-      if (acreage is! Map) {
-        throw const FormatException('Invalid adoption response');
-      }
-      final target = (acreage['target_area_ha'] as num?)?.toDouble();
-      final reported = (acreage['reported_planted_area_ha'] as num?)
-          ?.toDouble();
-      if (target == null || reported == null || target < 0 || reported < 0) {
-        throw const FormatException('Invalid adoption acreage');
-      }
-      _adoptionRows = [
-        AdoptionRow(
-          crop: data['crop_id']?.toString() ?? 'big_onion',
-          recommendedHa: target,
-          reportedHa: reported,
-        ),
-      ];
+      loaded.add(_parseAdoptionRow(response.data!, fallbackCrop: 'big_onion'));
+      try {
+        final chilliRes = await _client.get<Map<String, dynamic>>(
+          '/api/adoption/summary',
+          queryParameters: {'crop_id': 'chilli', 'season': 'Maha 2025/2026'},
+        );
+        if (chilliRes.data != null) {
+          loaded.add(_parseAdoptionRow(chilliRes.data!, fallbackCrop: 'chilli'));
+        }
+      } catch (_) {}
+      _adoptionRows = loaded;
     } catch (_) {
       _adoptionRows = [];
       adoptionError = 'Unable to load adoption data. Check your connection.';
@@ -324,6 +532,34 @@ class OfficerRepository extends ChangeNotifier {
       loadingAdoption = false;
       _changed();
     }
+  }
+
+  static AdoptionRow _parseAdoptionRow(
+    Map<String, dynamic> data, {
+    required String fallbackCrop,
+  }) {
+    final acreage = data['acreage'];
+    if (acreage is! Map) {
+      throw const FormatException('Invalid adoption response');
+    }
+    final target = (acreage['target_area_ha'] as num?)?.toDouble();
+    final reported = (acreage['reported_planted_area_ha'] as num?)?.toDouble();
+    if (target == null || reported == null || target < 0 || reported < 0) {
+      throw const FormatException('Invalid adoption acreage');
+    }
+    final recAdh = data['recommendation_adherence'] as Map?;
+    final outcomes = data['realized_outcomes'] as Map?;
+    return AdoptionRow(
+      crop: data['crop_id']?.toString() ?? fallbackCrop,
+      recommendedHa: target,
+      reportedHa: reported,
+      adherencePct: (recAdh?['adherence_pct'] as num?)?.toDouble(),
+      harvestReportsCount: (outcomes?['reports_count'] as num?)?.toInt() ?? 0,
+      totalHarvestKg: (outcomes?['total_harvest_kg'] as num?)?.toDouble() ?? 0,
+      avgYieldMtHa: (outcomes?['average_yield_mt_ha'] as num?)?.toDouble(),
+      avgSalePriceRsKg: (outcomes?['average_sale_price_rs_kg'] as num?)?.toDouble(),
+      dataAvailable: data['data_available'] == true,
+    );
   }
 
   Future<OfficerDecision?> recordDecision(
