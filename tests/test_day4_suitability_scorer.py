@@ -28,7 +28,7 @@ def test_score_range_trapezoid():
     assert score_range(35, 20, 30, 10, 40) == pytest.approx(50.0)
 
 
-def test_hard_filter_season_mismatch():
+def test_off_season_crop_is_ranked_with_penalty():
     scorer = SuitabilityScorer()
     conditions = {
         "current_month": 1,  # January (Big Onion plants 5-7)
@@ -40,9 +40,10 @@ def test_hard_filter_season_mismatch():
     }
     res = scorer.score(conditions, "big_onion")
     assert res is not None
-    assert res.hard_filtered is True
-    assert res.score_0_100 == 0.0
-    assert "Planting window mismatch" in res.reasons[0]
+    assert res.hard_filtered is False
+    assert res.planting_window_fits is False
+    assert res.score_0_100 < 50.0
+    assert "Off-season planting" in res.reasons[0]
 
 
 def test_hard_filter_rainfed_irrigation_needed():
@@ -105,7 +106,7 @@ def test_confidence_drops_when_soil_missing():
     assert any("Soil pH: unknown" in r for r in res.reasons)
 
 
-def test_rank_crops_excludes_hard_filtered():
+def test_rank_crops_excludes_only_rainfed_hard_filter():
     scorer = SuitabilityScorer()
     conditions = {
         "current_month": 10,  # October
@@ -120,8 +121,8 @@ def test_rank_crops_excludes_hard_filtered():
 
     # October fits Tomato and Brinjal (9-11)
     assert "tomato" in crop_ids or "brinjal" in crop_ids
-    # Big onion (5-7) must be filtered out
-    assert "big_onion" not in crop_ids
+    # Big onion (5-7) is off-season, but is ranked with a penalty.
+    assert "big_onion" in crop_ids
 
     # Ranked results must be sorted descending by score
     scores = [r.score_0_100 for r in ranked]

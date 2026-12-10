@@ -75,13 +75,16 @@ export interface CropForecastData {
   crop_name: string
   crop_name_si: string
   target_period: string
+  data_available?: boolean
+  is_demo?: boolean
+  source_type?: string
+  monthly_series_note?: string
   monthly_series?: Array<{
     period: string
     supply_mt: number
     demand_mt: number
     spi_ratio: number
   }>
-  monthly_series_note?: string
   ai1_harvest_forecast: {
     point_forecast_mt: number
     lower_bound_10_mt: number
@@ -152,7 +155,7 @@ export async function fetchFarmerTop3(params: {
 }) {
   const isRainfed = params.water_source === "rainfed"
   const land = params.land_ha || 1.0
-  const month = params.month || 10
+  const month = params.month ?? new Date().getMonth() + 1
   const ph = params.soil_ph || 6.5
   const fid = serverId(params.farmer_id)
 
@@ -186,6 +189,9 @@ export async function submitPlantingReportApi(payload: {
   planting_date?: string
   district?: string
   irrigation_type?: string
+  recommended_crop_shown?: string
+  followed_recommendation?: "yes" | "no"
+  reason?: string
   notes?: string
 }) {
   if (!serverId(payload.pseudonymous_id)) throw new Error("Backend farmer identity is unavailable.")
@@ -198,7 +204,7 @@ export async function submitPlantingReportApi(payload: {
 
 export async function submitHarvestReportApi(payload: {
   crop_id: string
-  season?: string
+  season: string
   area_harvested_ha: number
   harvest_quantity_kg: number
   loss_kg?: number
@@ -211,13 +217,7 @@ export async function submitHarvestReportApi(payload: {
   notes?: string
 }) {
   if (!serverId(payload.pseudonymous_id)) throw new Error("Backend farmer identity is unavailable.")
-  const data = await postApi("/api/feedback/harvest-report", {
-    season: "Maha 2025/2026",
-    loss_kg: 0,
-    quantity_sold_kg: 0,
-    quantity_stored_kg: 0,
-    ...payload,
-  })
+  const data = await postApi("/api/feedback/harvest-report", payload)
   if (data.status !== "ACCEPTED" || !serverId(data.harvest_id)) throw new Error("Harvest receipt could not be confirmed. Check server records before retrying.")
   return data as { status: "ACCEPTED"; harvest_id: string }
 }
@@ -324,6 +324,61 @@ export async function fetchPriceOutlook(cropId?: string) {
   if (!data.crops || typeof data.crops !== 'object' || Array.isArray(data.crops)) throw new Error('Invalid price outlook response')
   if (cropId && data.crops[cropId] !== undefined && typeof data.crops[cropId] !== 'object') throw new Error('Invalid price forecast for this crop')
   return data
+}
+
+export interface SupportContact {
+  phone?: string
+  email?: string
+  hours?: string
+}
+
+export interface FarmerCropCatalogEntry {
+  crop_id: string
+  crop_name: string
+  crop_name_si: string
+  crop_name_ta: string
+  planting_months: number[]
+  duration_months: number
+}
+
+export async function fetchFarmerCropCatalog(): Promise<FarmerCropCatalogEntry[]> {
+  const data = await readApi("/api/farmer/crops")
+  if (
+    data.data_available !== true ||
+    data.is_demo !== false ||
+    !Array.isArray(data.crops) ||
+    data.crops.length === 0 ||
+    data.crops.some((crop: any) =>
+      !crop ||
+      typeof crop.crop_id !== "string" ||
+      typeof crop.crop_name !== "string" ||
+      typeof crop.crop_name_si !== "string" ||
+      typeof crop.crop_name_ta !== "string" ||
+      !Array.isArray(crop.planting_months) ||
+      crop.planting_months.some((month: unknown) =>
+        typeof month !== "number" || !Number.isInteger(month) || month < 1 || month > 12,
+      ) ||
+      typeof crop.duration_months !== "number" ||
+      !Number.isFinite(crop.duration_months) ||
+      crop.duration_months <= 0
+    )
+  ) {
+    throw new Error("Invalid farmer crop catalog response")
+  }
+  return data.crops
+}
+
+export async function fetchSupportContact(): Promise<SupportContact> {
+  const data = await readApi("/api/app/status")
+  if (!data.support || typeof data.support !== "object" || Array.isArray(data.support)) {
+    throw new Error("Invalid support contact response")
+  }
+  const support = data.support
+  return {
+    phone: typeof support.phone === "string" && support.phone.trim() ? support.phone.trim() : undefined,
+    email: typeof support.email === "string" && support.email.trim() ? support.email.trim() : undefined,
+    hours: typeof support.hours === "string" && support.hours.trim() ? support.hours.trim() : undefined,
+  }
 }
 
 export async function fetchAdoptionSummary(cropId?: string, season?: string) {
@@ -749,13 +804,17 @@ export async function acknowledgeAlertApi(
 }
 
 export async function askOfficerInquiryApi(alertId: string, question: string, farmerId?: string) {
-  const res = await fetch(apiUrl(`/api/alerts/${encodeURIComponent(alertId)}/ask-officer`).toString(), {
+  const res = await fetch(apiUrl(`/api/alerts/${encodeURIComponent(alertId)}/ask`).toString(), {
     method: "POST",
     headers: getAuthHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ question, farmer_id: farmerId }),
   })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
-  return await res.json()
+  const data = await res.json()
+  if (!data || data.status !== "SUBMITTED" || data.alert_id !== alertId) {
+    throw new Error("Officer inquiry could not be confirmed.")
+  }
+  return data
 }
 
 export async function addOfficerNoteApi(alertId: string, officerNote: string) {

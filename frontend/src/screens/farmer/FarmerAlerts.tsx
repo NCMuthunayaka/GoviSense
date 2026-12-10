@@ -1,7 +1,9 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Bell, AlertTriangle, CloudRain, CheckCircle2, TrendingUp, Phone, Send, Check } from "lucide-react"
 import type { AlertItem, Language } from "../../types/farmer"
 import { getTranslations } from "../../i18n"
+import { fetchSupportContact, type SupportContact } from "../../api"
+import { farmerService } from "../../services/farmerService"
 
 interface FarmerAlertsProps {
   alerts: AlertItem[]
@@ -21,6 +23,36 @@ export function FarmerAlerts({ alerts, language, onMarkRead }: FarmerAlertsProps
   const [activeInquiryAlert, setActiveInquiryAlert] = useState<AlertItem | null>(null)
   const [inquiryText, setInquiryText] = useState("")
   const [inquirySent, setInquirySent] = useState(false)
+  const [inquirySubmitting, setInquirySubmitting] = useState(false)
+  const [inquiryError, setInquiryError] = useState<string | null>(null)
+  const [supportContact, setSupportContact] = useState<SupportContact | null>(null)
+  const [supportLoading, setSupportLoading] = useState(false)
+  const alertContact = activeInquiryAlert?.officerContact
+
+  useEffect(() => {
+    setInquiryText("")
+    setInquirySent(false)
+    setInquiryError(null)
+    setSupportContact(null)
+    if (!activeInquiryAlert) return
+
+    let active = true
+    setSupportLoading(true)
+    fetchSupportContact()
+      .then((contact) => {
+        if (active) setSupportContact(contact)
+      })
+      .catch((error) => {
+        console.warn("Could not load official support contact", error)
+      })
+      .finally(() => {
+        if (active) setSupportLoading(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [activeInquiryAlert])
 
   const tabs: TabOption[] = [
     { id: "all", label: t.alerts.tabAll, count: alerts.length },
@@ -36,14 +68,18 @@ export function FarmerAlerts({ alerts, language, onMarkRead }: FarmerAlertsProps
     return true
   })
 
-  const handleSendInquiry = () => {
-    if (!inquiryText.trim()) return
-    setInquirySent(true)
-    setTimeout(() => {
-      setInquirySent(false)
-      setActiveInquiryAlert(null)
-      setInquiryText("")
-    }, 1500)
+  const handleSendInquiry = async () => {
+    if (!activeInquiryAlert || !inquiryText.trim() || inquirySubmitting) return
+    setInquirySubmitting(true)
+    setInquiryError(null)
+    try {
+      await farmerService.askOfficerInquiry(activeInquiryAlert.id, inquiryText)
+      setInquirySent(true)
+    } catch (error) {
+      setInquiryError(error instanceof Error ? error.message : "The inquiry could not be confirmed.")
+    } finally {
+      setInquirySubmitting(false)
+    }
   }
 
   return (
@@ -179,7 +215,7 @@ export function FarmerAlerts({ alerts, language, onMarkRead }: FarmerAlertsProps
           <div className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl space-y-4">
             <div className="flex items-center justify-between pb-2 border-b border-stone-100">
               <h3 className="text-sm font-bold text-stone-900">
-                Contact Agrarian Instructor
+                Contact support
               </h3>
               <button
                 onClick={() => setActiveInquiryAlert(null)}
@@ -190,33 +226,56 @@ export function FarmerAlerts({ alerts, language, onMarkRead }: FarmerAlertsProps
             </div>
 
             <div className="rounded-2xl bg-stone-50 p-3 text-xs space-y-1">
-              <span className="font-bold text-stone-900 block">
-                {activeInquiryAlert.officerContact?.name || "Mr. K.B. Jayasundara"}
-              </span>
-              <span className="text-stone-500 block">
-                {activeInquiryAlert.officerContact?.role || "Agricultural Instructor"}
-              </span>
-              <a
-                href={`tel:${activeInquiryAlert.officerContact?.phone || "+94252267102"}`}
-                className="inline-flex items-center gap-1 text-emerald-700 font-bold font-mono pt-1"
-              >
-                <Phone size={13} />
-                <span>{activeInquiryAlert.officerContact?.phone || "+94 25 226 7102"}</span>
-              </a>
+              {(alertContact?.name || alertContact?.role) && (
+                <span className="font-bold text-stone-900 block">
+                  {[alertContact?.name, alertContact?.role].filter(Boolean).join(" · ")}
+                </span>
+              )}
+              {supportLoading && <span className="text-stone-500 block">Loading support contacts…</span>}
+              {(alertContact?.phone || supportContact?.phone) && (
+                <a
+                  href={`tel:${alertContact?.phone || supportContact?.phone}`}
+                  className="inline-flex items-center gap-1 text-emerald-700 font-bold font-mono pt-1"
+                >
+                  <Phone size={13} />
+                  <span>{alertContact?.phone || supportContact?.phone}</span>
+                </a>
+              )}
+              {(alertContact?.email || supportContact?.email) && (
+                <a
+                  href={`mailto:${alertContact?.email || supportContact?.email}`}
+                  className="block text-emerald-700 font-semibold"
+                >
+                  {alertContact?.email || supportContact?.email}
+                </a>
+              )}
+              {(alertContact?.hours || supportContact?.hours) && (
+                <span className="text-stone-500 block">
+                  {alertContact?.hours || supportContact?.hours}
+                </span>
+              )}
+              {!supportLoading &&
+                !alertContact?.phone &&
+                !alertContact?.email &&
+                !supportContact?.phone &&
+                !supportContact?.email && (
+                  <span className="text-stone-500 block">Support contact details are unavailable.</span>
+                )}
             </div>
 
             <div className="space-y-1">
               <label className="text-[11px] font-bold text-stone-700 uppercase">
-                Send Direct Message:
+                Send an inquiry about this alert:
               </label>
               <textarea
                 rows={3}
                 value={inquiryText}
                 onChange={(e) => setInquiryText(e.target.value)}
-                placeholder="Ask about fertilizer subsidies, crop disease or seed availability..."
+                placeholder="Write your question..."
                 className="w-full rounded-2xl border border-stone-300 p-3 text-xs focus:border-emerald-600 focus:outline-none focus:ring-1 focus:ring-emerald-600"
               />
             </div>
+            {inquiryError && <p role="alert" className="text-xs text-red-700">{inquiryError}</p>}
 
             <div className="flex items-center gap-2">
               <button
@@ -227,11 +286,13 @@ export function FarmerAlerts({ alerts, language, onMarkRead }: FarmerAlertsProps
               </button>
               <button
                 onClick={handleSendInquiry}
-                disabled={!inquiryText.trim()}
+                disabled={!inquiryText.trim() || inquirySubmitting || inquirySent}
                 className="flex-1 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 py-2.5 text-xs font-bold text-white transition flex items-center justify-center gap-1"
               >
                 {inquirySent ? (
-                  <span>Message Sent!</span>
+                  <><Check size={13} /><span>Inquiry submitted</span></>
+                ) : inquirySubmitting ? (
+                  <span>Sending…</span>
                 ) : (
                   <>
                     <Send size={13} />

@@ -85,6 +85,7 @@ class SuitabilityResult:
     reasons: List[str] = field(default_factory=list)
     confidence: str = "high"   # "high" | "medium" | "low"
     hard_filtered: bool = False
+    planting_window_fits: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -152,14 +153,7 @@ class SuitabilityScorer:
         """
         Apply hard filters.  Returns a failure reason string, or None if passes.
         """
-        month = int(conditions.get("current_month", 1))
         is_rainfed = bool(conditions.get("is_rainfed", False))
-
-        if not crop.season_fits(month):
-            return (
-                f"Planting window mismatch: crop plants {crop.plant_start_month}–"
-                f"{crop.plant_end_month}, current month={month}"
-            )
         if is_rainfed and not crop.rainfed_ok:
             return f"{crop.crop_name_en} requires irrigation; area is rainfed"
 
@@ -192,6 +186,13 @@ class SuitabilityScorer:
             return None
 
         reasons: List[str] = []
+        month = int(area_conditions.get("current_month", 1))
+        planting_window_fits = crop.season_fits(month)
+        if not planting_window_fits:
+            reasons.append(
+                f"Off-season planting: crop plants {crop.plant_start_month}–"
+                f"{crop.plant_end_month}, selected month={month}"
+            )
 
         # Hard filter
         fail_reason = self._hard_filter(area_conditions, crop)
@@ -280,6 +281,9 @@ class SuitabilityScorer:
             confidence = "medium"
 
         final_score = round(min(100.0, max(0.0, final_score)), 1)
+        if not planting_window_fits:
+            final_score = round(final_score * 0.50, 1)
+            confidence = "low"
 
         return SuitabilityResult(
             crop_id=crop_id,
@@ -288,6 +292,7 @@ class SuitabilityScorer:
             reasons=reasons,
             confidence=confidence,
             hard_filtered=False,
+            planting_window_fits=planting_window_fits,
         )
 
     def rank_crops(self, area_conditions: Dict) -> List[SuitabilityResult]:

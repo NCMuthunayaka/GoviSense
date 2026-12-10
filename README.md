@@ -1,158 +1,248 @@
-# GoviSense – Agricultural Market Supply Pressure & Price Forecasting
+# GoviSense
 
-**Team DARKBITE** · ModelX 2.0 Phase 1  
-**Domain:** Cost of Living and Everyday Economics  
-**Pilot District:** Anuradhapura (Big Onion, Chilli)
+### Data-informed agricultural market intelligence for Sri Lanka
 
----
+GoviSense helps farmers, agricultural officers, and planners make better crop
+and market decisions before supply pressure becomes a price shock. It brings
+together historical market data, weather signals, crop information, demand
+estimates, and field feedback in one decision-support platform.
 
-## 1. Executive Summary & Core Idea
+The platform is designed for a Sri Lankan pilot beginning in Anuradhapura,
+with a focus on big onion and chilli. Its architecture is designed to expand
+to additional crops and districts.
 
-Agricultural markets in Sri Lanka suffer from recurrent cycles of **severe gluts** (bumper harvests causing farm-gate price collapse and farmer impoverishment) and **acute shortages** (supply failure causing steep consumer price spikes).
+> **Project status:** GoviSense is an active pilot and research platform. The
+> forecasts and recommendations are decision-support signals, not guarantees
+> of future prices, yields, or farm income.
 
-**GoviSense** bridges this information gap by predicting, per crop and per month, market pressure using the headline metric:
+## Why GoviSense?
 
-$$\text{Supply Pressure Index (SPI)} = \frac{\text{Forecast Supply} - \text{Projected Demand}}{\text{Projected Demand}}$$
+Agricultural markets can move quickly. A strong harvest can create a glut and
+reduce farm-gate prices, while a production shortfall can increase consumer
+prices. GoviSense turns these signals into an understandable workflow:
 
-### SPI Decision Bands
-| SPI Range | Label | Market Meaning | Recommended Authority Action |
-|---|---|---|---|
-| **$> +0.15$** | **Glut Risk** | Oversupply, farm-gate price crash likely | Divert into ventilated storage/buffers; stop/defer import quotas |
-| **$-0.15$ to $+0.15$** | **Balanced** | Stable market equilibrium | Maintain regular marketing and planting calendar |
-| **$< -0.15$** | **Shortage Risk** | Undersupply, consumer price spike likely | Nudge farmers toward planting expansion; plan targeted imports |
+1. Forecast upcoming harvest supply and market prices.
+2. Compare expected supply with estimated demand.
+3. Highlight glut, balanced, or shortage pressure.
+4. Explore scenarios and receive practical planning recommendations.
+5. Capture field reports so future planning can learn from real outcomes.
 
----
+## Core capabilities
 
-## 2. The Four AI Features
+### For farmers
 
-Only these four components constitute the AI core:
+- Personalised crop recommendations based on location, season, soil, and
+  irrigation information.
+- Expected price ranges, risk levels, water needs, and planting windows.
+- Market-pressure guidance for the expected harvest period.
+- Planting and harvest reporting with digital receipts.
+- Localised farmer experience in English, Sinhala, and Tamil.
+- Alerts for market conditions, deadlines, and important actions.
+- Responsive web/PWA and Flutter mobile experiences for field use.
 
+### For officers and planners
+
+- Planning overview for supply, demand, prices, and market pressure.
+- One-to-three-month wholesale and retail price outlooks.
+- Gap and import timeline support for potential shortages.
+- Interactive what-if simulation for area, yield, losses, and lead time.
+- Decision history and adoption tracking.
+- Data-source catalogue with freshness and provenance information.
+- Evaluation scoreboard with model-versus-baseline comparisons.
+- Confidence indicators and visible forecast assumptions.
+
+## How the intelligence layer works
+
+GoviSense combines four connected analytical capabilities:
+
+| Capability | Purpose |
+| --- | --- |
+| Harvest volume forecasting | Estimates crop supply using historical production, planting lags, yield patterns, and weather signals. |
+| Price forecasting | Projects wholesale and retail prices across multiple future horizons and shows the expected direction. |
+| Supply Pressure Index (SPI) | Compares forecast supply with projected demand to classify glut, balanced, or shortage pressure. |
+| Recommendation optimisation | Converts market gaps into practical options such as planting adjustments, storage buffers, and targeted imports. |
+
+The headline indicator is:
+
+```text
+Supply Pressure Index = (Forecast Supply - Projected Demand) / Projected Demand
 ```
-[ Historical Data & Open-Meteo ]
-               │
-               ▼
-   [ AI 1: Harvest Volume Forecast ] ──┐
-   (LightGBM + Lag/Weather + CI)        │
-                                        ▼
-   [ Population Demand Model ] ────► [ AI 3: Supply Pressure Index (SPI) ]
-   (HIES Per-Capita x Calendar)         │   (Glut / Balanced / Shortage)
-                                        │               │
-               ┌────────────────────────┘               ▼
-               ▼                           [ AI 4: Decision Optimizer ]
-   [ AI 2: Price Forecast (1-3m) ]         (Linear Programming - HiGHS)
-   (SARIMAX Baseline vs LightGBM)          - Next season hectare adjustments
-   - Wholesale & Retail Prices             - Storage buffer hold quantity
-   - Direction (UP / DOWN / FLAT)          - Targeted import quotas
+
+The dashboard presents this metric in plain language so that users can move
+from a model result to an informed decision.
+
+## Built for trustworthy decisions
+
+- **Traceable outputs:** forecast responses carry run, data, model, and
+  assumption metadata.
+- **Data provenance:** the catalogue records source information and data
+  freshness.
+- **Uncertainty visibility:** forecasts can include prediction intervals and
+  confidence indicators.
+- **Baseline comparison:** models are evaluated against appropriate baselines
+  rather than presented without context.
+- **Feedback loop:** planting and harvest reports provide a path from
+  prediction to observed field outcomes.
+- **Role-aware workflows:** farmer, officer, and administrator experiences are
+  separated by the application and API.
+
+## Product architecture
+
+```text
+┌──────────────────────┐   ┌──────────────────────┐
+│ React web/PWA         │   │ Flutter mobile app   │
+│ Farmer + officer UX   │   │ Farmer + officer UX  │
+└──────────┬───────────┘   └──────────┬───────────┘
+           └──────────────┬───────────┘
+                          │ REST API
+                 ┌────────▼────────┐
+                 │ FastAPI backend │
+                 │ Auth + workflows│
+                 └────────┬────────┘
+                          │
+                 ┌────────▼────────┐
+                 │ Forecasting and │
+                 │ optimisation    │
+                 └────────┬────────┘
+                          │
+                 ┌────────▼────────┐
+                 │ PostgreSQL /    │
+                 │ research data   │
+                 └─────────────────┘
 ```
 
-1. **AI 1 – Harvest Volume Forecast ([a1_allocation.py](file:///d:/GoviSence/src/govisense/models/a1_allocation.py)):**
-   * Predicts monthly harvest volume in Metric Tons (MT) for the pilot district.
-   * Model: LightGBM Regressor using planting lags (~3 months), rolling yield averages, and weather anomalies.
-   * Baseline: Seasonal-Naive ($y_t = y_{t-12}$).
-   * Output: Point forecast + 80% prediction interval (10th and 90th percentiles).
+### Technology stack
 
-2. **AI 3 – Supply Pressure Index ([a3_supply_pressure.py](file:///d:/GoviSence/src/govisense/models/a3_supply_pressure.py)):**
-   * Compares AI 1 forecast supply against population-based consumption demand adjusted for seasonal festivals (Sinhala/Tamil New Year, Christmas).
-   * Validates economic thesis: high SPI is negatively correlated with subsequent price changes.
+- **Backend:** Python, FastAPI, SQLAlchemy, PostgreSQL
+- **Forecasting and optimisation:** LightGBM, SARIMAX, SciPy HiGHS
+- **Web application:** React, TypeScript, Vite, Tailwind CSS
+- **Mobile application:** Flutter and Dart
+- **Quality:** Pytest, Ruff, frontend build checks, and continuous integration
+- **Deployment:** Docker Compose for a reproducible local stack
 
-3. **AI 2 – Wholesale & Retail Price Forecast ([a2_price_forecast.py](file:///d:/GoviSence/src/govisense/models/a2_price_forecast.py)):**
-   * Forecasts wholesale and retail prices 1 to 3 months ahead ($t+1, t+2, t+3$).
-   * Model: Competes `statsmodels.SARIMAX` against `LightGBM` using SPI lags, import volumes, and festival flags.
-   * Output: Best forecast, confidence interval, and direction indicator (`UP`, `DOWN`, `FLAT`).
+## Data ecosystem
 
-4. **AI 4 – Gap-Filling Recommendation Optimizer ([a4_gap_deadline.py](file:///d:/GoviSence/src/govisense/models/a4_gap_deadline.py)):**
-   * Linear Optimization (using `scipy.optimize.linprog` with the HiGHS solver).
-   * Minimizes total supply gap across crops subject to arable land limits (4,000 ha max seasonal reallocation) and minimum fair farmgate price protection.
-   * Output: Actionable policy and farmer advisory timeline.
+The data layer is designed to combine:
 
----
+- Central Bank of Sri Lanka (CBSL) market price reports
+- Hector Kobbekaduwa Agrarian Research and Training Institute (HARTI)
+  bulletins
+- Department of Census and Statistics (DCS) agricultural and consumption data
+- Open-Meteo historical weather data
+- WFP Humanitarian Data Exchange food-price data
+- Farmer planting and harvest feedback
 
-## 3. Data Integrity & Provenance (30% Scoring Criteria)
+## Quick start
 
-To uphold the 30% evaluation criterion for data honesty and transparency:
-* **Missing Data / Freezes:** Explicitly marked in the data grid with `is_interpolated = True` (e.g., Q2 2020 COVID market lockdown).
-* **Data Sources:**
-  * CBSL (Central Bank of Sri Lanka) Daily Price Reports
-  * HARTI (Hector Kobbekaduwa Agrarian Research and Training Institute) Bulletins
-  * DCS (Department of Census and Statistics) Agricultural Statistics & HIES Consumption Data
-  * Open-Meteo Historical Weather API (Anuradhapura Dry Zone coordinates)
-  * WFP Humanitarian Data Exchange Food Prices
+### Prerequisites
 
----
+- Python 3.10 or newer
+- Node.js 20 or newer
+- PostgreSQL 14 or newer, or Docker Desktop
+- Flutter SDK for mobile development
 
-## 4. How to Run
+### Backend and data pipeline
 
-### Activate Environment
+From the repository root:
+
 ```powershell
+python -m venv .venv
 .venv\Scripts\activate
+python -m pip install -r requirements.txt
+Copy-Item .env.example .env
+python scripts\seed_demo.py
+python scripts\run_pipeline.py
 ```
 
-### 1. Seed or Regenerate Historical Master Data
+Start the API locally:
+
 ```powershell
-python scripts/seed_demo.py
+uvicorn --app-dir src govisense.api.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-### 2. Run the Full End-to-End Pipeline
-Executes data preprocessing, thesis validation, walk-forward evaluation, live forecast generation, and optimization:
-```powershell
-python scripts/run_pipeline.py
-```
+The interactive API documentation is available at
+`http://localhost:8000/docs` while the server is running.
 
-### 3. Run Unit Tests
-```powershell
-python -m pytest tests/
-```
+### Web dashboard
 
----
-
-## 5. System Architecture: Web Dashboard & Flutter Mobile APK
-
-```
-┌────────────────────────────────────────────────────────┐
-│                   GoviSense Ecosystem                  │
-├──────────────────────────┬─────────────────────────────┤
-│   Government Web App     │     Unified Mobile App      │
-│      (Server Hosted)     │   (Farmer + Officer Field)  │
-│   React 19 + TypeScript  │       Flutter + Dart        │
-│    Directory: frontend/  │      Directory: mobile/     │
-└────────────┬─────────────┴──────────────┬──────────────┘
-             │                            │
-             │   REST API & WebSockets    │
-             ▼                            ▼
-┌────────────────────────────────────────────────────────┐
-│             FastAPI Backend Server (Python)            │
-│   - AI 1: LightGBM Harvest Volume Forecaster           │
-│   - AI 2: SARIMAX / LightGBM Price Forecaster          │
-│   - AI 3: Supply Pressure Index (SPI Engine)           │
-│   - AI 4: HiGHS Linear Recommendation Optimizer        │
-│   - Feedback Store: Live Farmer Ground Truth Stream    │
-└────────────────────────────────────────────────────────┘
-```
-
-### Running the Government Web Dashboard (Server)
 ```powershell
 npm --prefix frontend install
 npm --prefix frontend run dev
 ```
 
-The backend reads `DATABASE_URL` from the server-only `.env` file. Do not put
-that value in `frontend/` or `mobile/`. For Docker, start from the repository
-root so Compose loads the same server environment:
+The Vite development server proxies API requests to the local backend. The
+dashboard supports officer, administrator, and farmer views.
+
+### Docker Compose
+
+To run the database, backend, and web application together:
 
 ```powershell
 docker compose up --build
 ```
 
-The frontend uses the same-origin `/api` proxy in Docker. For local Vite
-development it proxies `/api` to `http://localhost:8000`.
+The web application is then available at `http://localhost:3000` and the API
+at `http://localhost:8000`.
 
-### Building the Unified Mobile APK (Flutter)
+### Flutter mobile app
+
 ```powershell
 cd mobile
 flutter pub get
-# Android emulator:
 flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000
-# Physical device: replace the host with the backend's reachable LAN/HTTPS URL.
-flutter build apk --release
-# Output APK: mobile/build/app/outputs/flutter-apk/app-release.apk
 ```
+
+For a physical device, replace the API URL with a backend address reachable
+from that device. To create a release APK:
+
+```powershell
+flutter build apk --release
+```
+
+## Validation
+
+Run the backend tests from the repository root:
+
+```powershell
+python -m pytest tests/
+```
+
+Run the frontend tests and production build:
+
+```powershell
+npm --prefix frontend test
+npm --prefix frontend run build
+```
+
+## Repository guide
+
+| Directory | Contents |
+| --- | --- |
+| [`src/govisense/`](src/govisense/) | Backend API, data, models, evaluation, and feedback modules |
+| [`frontend/`](frontend/) | React web/PWA application |
+| [`mobile/`](mobile/) | Flutter mobile application |
+| [`scripts/`](scripts/) | Data preparation, pipeline, evaluation, and utility commands |
+| [`tests/`](tests/) | Backend and contract test suites |
+| [`docs/`](docs/) | API contracts, model documentation, validation notes, and project references |
+
+For the API contract and response metadata, see
+[`docs/api_contract.md`](docs/api_contract.md). For model evaluation context,
+see [`docs/model_evaluation_scoreboard.md`](docs/model_evaluation_scoreboard.md).
+
+## Responsible use
+
+GoviSense is intended to support—not replace—local agronomic knowledge,
+official guidance, and human judgement. Users should consider local weather,
+soil conditions, input costs, market access, and other information before
+acting on a forecast or recommendation.
+
+## Contributing
+
+Contributions that improve data quality, model evaluation, accessibility,
+localisation, and field usability are welcome. Please open an issue to
+discuss a substantial change before submitting a pull request.
+
+## License
+
+No public license has been declared yet. Please contact the maintainers before
+redistributing or using the project outside its intended pilot context.

@@ -157,7 +157,7 @@ export function FarmerHome({
                           : "bg-amber-100 text-amber-900"
                     }`}
                   >
-                    {crop.risk === "balanced"
+                    {crop.risk === "unknown" ? "Market forecast unavailable" : crop.risk === "balanced"
                       ? "Balanced"
                       : crop.risk === "shortage"
                         ? "High Demand"

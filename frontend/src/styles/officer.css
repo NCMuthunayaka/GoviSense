@@ -1231,6 +1231,14 @@
   transform: translateY(-2px);
 }
 
+.spi-month--unknown {
+  background: var(--neutral-100, #f3f4f6);
+  border-color: var(--neutral-300, #d1d5db);
+  color: var(--neutral-600, #4b5563);
+}
+.spi-month--unknown span,
+.spi-month--unknown strong { color: var(--neutral-600, #4b5563); }
+
 .spi-month.spi-month--active {
   outline: 2px solid var(--primary);
   outline-offset: 1px;

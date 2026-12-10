@@ -210,7 +210,7 @@ class PlantingReportRequest(BaseModel):
     planting_date: str
     expected_harvest_date: str
     recommended_crop_shown: Optional[str] = None
-    followed_recommendation: Literal["yes", "partly", "no"]
+    followed_recommendation: Literal["yes", "no"]
     reason_for_decision: Optional[str] = None
     expected_price_rs_kg: Optional[float] = None
     soil_ph: Optional[float] = None

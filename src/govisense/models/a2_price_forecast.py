@@ -18,8 +18,8 @@ Selection rule:
     beat_baseline: False
 
 Conformal Calibration:
-  Residual calibration factor scales raw quantile intervals to guarantee
-  empirical coverage on holdout within [0.75, 0.85] for nominal 80% coverage.
+  Residual scaling targets 80% coverage on a held-out calibration window.
+  This is empirical calibration, not a guarantee of future or multi-step coverage.
 
 Retail Price Modeling:
   Wholesale price + transport markup + retail margin (calibrated from CBSL series).
@@ -206,6 +206,7 @@ class PriceForecaster:
                 "import_volume_lag1",
             ])
         self.features = base_features
+        self.interval_radius: Optional[float] = None
         self.lgb_models: Dict[str, Any] = {}
         self.lgb_model = None  # pointer to p50 for backwards compatibility
         self.sarimax_res = None
@@ -254,15 +255,22 @@ class PriceForecaster:
         ).copy()
 
         crop_val_raw = val_df[val_df["crop"] == self.crop]
+        if "source" in crop_val_raw.columns:
+            crop_val_raw = crop_val_raw[crop_val_raw["source"] == "real"]
         crop_val = self._ensure_features(crop_val_raw).dropna(
             subset=self.features + [self.target_col]
         ).copy()
 
+        if crop_val.empty:
+            raise ValueError("A nonempty chronological calibration window is required")
+        if crop_train["date"].max() >= crop_val["date"].min():
+            raise ValueError("Calibration must follow training chronologically")
         if len(crop_train) < 18:
             raise ValueError(
                 f"Insufficient training data for {self.crop}: {len(crop_train)}"
             )
 
+        self.training_cutoff = pd.Timestamp(crop_train["date"].max())
         self.last_known_price = float(crop_train[self.target_col].iloc[-1])
 
         # ── 1. Fit LightGBM Quantile Regressors (alpha = 0.1, 0.5, 0.9) ─────
@@ -450,27 +458,8 @@ class PriceForecaster:
                 self.served_model = self.best_baseline
                 self.beat_baseline = False
 
-        # Refit primary LightGBM model on ALL data (train + validation) after selection
-        all_data = pd.concat([crop_train, crop_val], axis=0).dropna(subset=self.features + [self.target_col])
-        if len(all_data) >= 10:
-            X_all = all_data[self.features]
-            y_all = all_data[self.target_col]
-            dall = lgb.Dataset(X_all, label=y_all, free_raw_data=False)
-            for alpha_key, alpha_val in [("p10", 0.1), ("p50", 0.5), ("p90", 0.9)]:
-                refit_params = {
-                    **self._LGB_PARAMS,
-                    "objective": "quantile",
-                    "alpha": alpha_val,
-                }
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    self.lgb_models[alpha_key] = lgb.train(
-                        refit_params,
-                        dall,
-                        num_boost_round=self._N_ESTIMATORS,
-                    )
-            self.lgb_model = self.lgb_models["p50"]
-
+        # Keep calibration observations out of the fitted model.
+        if len(crop_val) > 0:
             # Directional derivation & comparison against dummy majority baseline (+/- 5% threshold)
             ref_val = crop_val["wholesale_price_lag1"].values
             true_pct_changes = (y_val - ref_val) / np.maximum(ref_val, 1e-4)
@@ -481,6 +470,10 @@ class PriceForecaster:
                     ets_preds if self.served_model == "ets" else naive_arr
                 )
             )
+            # Calibrate against the actually selected predictor, including baselines.
+            residuals = np.abs(y_val - chosen_preds)
+            self.interval_radius = float(np.quantile(residuals, 0.80, method="higher"))
+            self.empirical_coverage = round(float(np.mean(residuals <= self.interval_radius)), 3)
             pred_pct_changes = (chosen_preds - ref_val) / np.maximum(ref_val, 1e-4)
             pred_dirs = np.where(pred_pct_changes > 0.05, "up", np.where(pred_pct_changes < -0.05, "down", "flat"))
 
@@ -515,7 +508,13 @@ class PriceForecaster:
         Forecast price for horizon t+1, t+2, or t+3 months ahead.
         Applies conformal calibration for 80% coverage and models retail price.
         """
+        if horizon < 1:
+            raise ValueError("horizon must be positive")
         row_feat = self._ensure_features(pd.DataFrame([row])).iloc[0]
+        statistical_steps = horizon
+        if hasattr(self, "training_cutoff") and pd.notna(row_feat.get("date")):
+            target = pd.Timestamp(row_feat["date"])
+            statistical_steps = max(1, (target.year - self.training_cutoff.year) * 12 + target.month - self.training_cutoff.month)
         X_row = pd.DataFrame([row_feat[self.features]])
 
         # 1. LightGBM quantile predictions
@@ -523,9 +522,6 @@ class PriceForecaster:
         p50_pred = float(self.lgb_models.get("p50", self.lgb_model).predict(X_row)[0])
         p90_pred = float(self.lgb_models.get("p90", self.lgb_model).predict(X_row)[0])
 
-        # Adjust for horizon drift
-        horizon_penalty = 1.0 + (horizon - 1) * 0.02
-        p50_pred = p50_pred * horizon_penalty
 
         # 2. SARIMAX forecast
         if self.sarimax_res is not None:
@@ -533,12 +529,12 @@ class PriceForecaster:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     exog_step = (
-                        np.array([[row_feat[c] for c in self._sarimax_exog_cols]])
+                        np.tile(np.array([[row_feat[c] for c in self._sarimax_exog_cols]]), (statistical_steps, 1))
                         if getattr(self, "_sarimax_exog_cols", None)
                         else None
                     )
                     sar_pred_scaled = float(
-                        self.sarimax_res.forecast(steps=max(1, horizon), exog=exog_step)[-1]
+                        self.sarimax_res.forecast(steps=statistical_steps, exog=exog_step)[-1]
                     )
                 sarimax_pred = sar_pred_scaled * self._price_scale
             except Exception:
@@ -551,7 +547,7 @@ class PriceForecaster:
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
-                    ets_forecasts = self.ets_res.forecast(steps=max(1, horizon))
+                    ets_forecasts = self.ets_res.forecast(steps=statistical_steps)
                     ets_val = ets_forecasts[-1] if hasattr(ets_forecasts, "__getitem__") else ets_forecasts
                     ets_pred = float(ets_val) * self._price_scale
             except Exception:
@@ -575,10 +571,15 @@ class PriceForecaster:
         else:
             chosen_val = seasonal_naive_pred
 
-        # Conformal prediction interval with horizon margin
-        horizon_margin = (horizon - 1) * 0.05
-        lower = max(10.0, round(chosen_val - self.conformal_scale * max(5.0, chosen_val - p10_pred) * (1.0 + horizon_margin), 1))
-        upper = round(chosen_val + self.conformal_scale * max(5.0, p90_pred - chosen_val) * (1.0 + horizon_margin), 1)
+        if not np.isfinite(chosen_val) or chosen_val < 0:
+            raise ValueError("Selected price model produced an invalid price")
+        # Empirical residual interval for the selected model. Multi-step callers
+        # expose these as scenario bounds; no long-horizon coverage is claimed.
+        radius = self.interval_radius
+        if radius is None:
+            raise RuntimeError("Price intervals require held-out calibration")
+        lower = round(max(0.0, chosen_val - radius), 1)
+        upper = round(chosen_val + radius, 1)
 
         # Direction derived from served model relative to last observed wholesale price (+/- 5% threshold)
         ref_price = float(row_feat.get("wholesale_price_lag1") or self.last_known_price)
@@ -591,11 +592,11 @@ class PriceForecaster:
         else:
             direction_candidate = "flat"
 
-        confidence = round(min(0.95, max(0.60, 1.0 - abs(pct_change * 0.5))), 2)
+        confidence = self.directional_accuracy if horizon == 1 else 0.0
 
         # Direction label derived from served model; direction_reliable flags whether it beats majority baseline
         direction = direction_candidate
-        direction_reliable = bool(self.beats_dummy_direction)
+        direction_reliable = bool(self.beats_dummy_direction and horizon == 1)
 
         # Modeled Retail Price (calibrated CBSL markup with dynamic band & sample size)
         retail_stats = get_cbsl_retail_margin_stats(self.crop)

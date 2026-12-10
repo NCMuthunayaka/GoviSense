@@ -1,6 +1,6 @@
 export type Language = "en" | "si" | "ta"
 
-export type MarketRisk = "shortage" | "balanced" | "oversupply"
+export type MarketRisk = "shortage" | "balanced" | "oversupply" | "unknown"
 
 export type ConfidenceLevel = "High" | "Medium" | "Low" | "Outdated"
 
@@ -29,12 +29,12 @@ export interface CropItem {
   image: string
   photoCredit: string
   profitRange: {
-    min: number
-    max: number
+    min: number | null
+    max: number | null
     formatted: LocalizedString
   }
   risk: MarketRisk
-  spiScore: number // Supply Pressure Index (e.g. 0.98 = balanced, 0.77 = shortage, 1.42 = oversupply)
+  spiScore: number | null // Supply Pressure Index (e.g. 0.98 = balanced, 0.77 = shortage, 1.42 = oversupply)
   perspectiveRisk: LocalizedString // e.g. "Prices likely firm at harvest"
   waterNeed: 1 | 2 | 3 // 1: Low, 2: Moderate, 3: High
   waterLabel: LocalizedString
@@ -43,7 +43,9 @@ export interface CropItem {
   maturityDays: number
   fitBadge: LocalizedString
   confidence: ConfidenceLevel
-  provenance: "Department of Agriculture Target" | "Agrarian Model v2.4"
+  provenance: string
+  plantingPaused?: boolean
+  allocatedHa?: number | null
   fieldTip: LocalizedString
   soilRequirement: LocalizedString
   expectedYieldPerAcre: LocalizedString
@@ -64,9 +66,11 @@ export interface AlertItem {
   isRead: boolean
   priority: "high" | "medium" | "low"
   officerContact?: {
-    name: string
-    role: string
-    phone: string
+    name?: string
+    role?: string
+    phone?: string
+    email?: string
+    hours?: string
   }
 }
 

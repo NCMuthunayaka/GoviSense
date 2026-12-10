@@ -333,17 +333,16 @@ class FarmerApiService {
     if (id.isEmpty) {
       throw const FormatException('Recommendation has no crop id');
     }
-    final range = json['profit_range_rs_kg'] is Map
-        ? Map<String, dynamic>.from(json['profit_range_rs_kg'] as Map)
+    final range = json['expected_net_profit_per_acre'] is Map
+        ? Map<String, dynamic>.from(json['expected_net_profit_per_acre'] as Map)
         : const <String, dynamic>{};
-    final p10Raw = range['p10_rs_kg'];
-    final p90Raw = range['p90_rs_kg'];
+    final p10Raw = range['p10_rs_per_acre'];
+    final p90Raw = range['p90_rs_per_acre'];
     final hasPriceData =
         p10Raw is num &&
         p10Raw.isFinite &&
         p90Raw is num &&
-        p90Raw.isFinite &&
-        (p10Raw > 0 || p90Raw > 0);
+        p90Raw.isFinite;
     final p10 = _number(p10Raw);
     final p90 = _number(p90Raw);
     final score = _number(json['fit_score']);
@@ -375,7 +374,7 @@ class FarmerApiService {
       photoCredit: json['photo_credit']?.toString() ?? '',
       profitMin: p10.round(),
       profitMax: p90.round(),
-      profitFormattedEn: hasPriceData ? _range(p10, p90) : 'Price data unavailable',
+      profitFormattedEn: hasPriceData ? _range(p10, p90) : 'Margin estimate unavailable',
       profitFormattedSi: hasPriceData ? _range(p10, p90) : 'මිල දත්ත නොමැත',
       profitFormattedTa: hasPriceData ? _range(p10, p90) : 'விலை தரவு இல்லை',
       risk: risk,
@@ -428,7 +427,7 @@ class FarmerApiService {
           '',
       hasSpiData: hasSpiData,
       hasPriceData: hasPriceData,
-      stopRuleTriggered: json['stop_rule_triggered'] == true,
+      stopRuleTriggered: json['stop_rule_triggered'] == true || json['status'] == 'PAUSED',
       asOf: root?['as_of']?.toString() ?? '',
       modelVersion: root?['model_version']?.toString() ?? '',
       dataVersion: root?['data_version']?.toString() ?? '',

@@ -53,7 +53,7 @@ export function PriceOutlookScreen({
           </div>
           <div className="original-price-chart">
             <div className="chart-legend"><span><i className="legend-swatch legend-swatch--band" />10th-90th percentile</span><span><i className="legend-swatch legend-swatch--middle" />Median</span></div>
-            <p className="original-empty">Probabilistic price interval forecast for target period: <strong>{outlook.target_period || "Active harvest window"}</strong>.</p>
+            <p className="original-empty">Probabilistic price interval forecast for target period: <strong>{outlook.target_period || "Not available"}</strong>.</p>
             {[{ label: "Farmgate", band: outlook.farmgate_price }, { label: "Retail", band: outlook.retail_price }].map(({ label, band }) => {
               const valid = [band?.p10, band?.p50, band?.p90].every(value => typeof value === "number" && Number.isFinite(value)) && band.p90 >= band.p10
               const position = valid && band.p90 > band.p10 ? Math.min(100, Math.max(0, (band.p50 - band.p10) / (band.p90 - band.p10) * 100)) : 50

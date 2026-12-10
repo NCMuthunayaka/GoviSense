@@ -19,6 +19,7 @@ from typing import Dict, Any, List, Optional
 from govisense.data.clean import load_monthly_dataset, engineer_features, get_walk_forward_splits
 from govisense.models.a1_allocation import HarvestVolumeForecaster
 from govisense.models.a2_price_forecast import PriceForecaster
+from govisense.models.forecast_origin import forecast_from_origin
 from govisense.models.a3_supply_pressure import SupplyPressureEngine
 from govisense.provenance import compute_data_version, compute_model_version, get_git_commit
 
@@ -104,8 +105,14 @@ def run_walk_forward_evaluation(
                 continue
 
             # Train models on train_cutoff window
-            a1_forecaster.train(crop_train)
-            price_forecaster.train_and_select(crop_train, crop_val)
+            # Nested chronological selection/calibration; outer test remains unseen.
+            inner_cutoff = crop_train["date"].max() - pd.DateOffset(months=6)
+            fit = crop_train[crop_train["date"] <= inner_cutoff]
+            calibration = crop_train[crop_train["date"] > inner_cutoff]
+            a1_forecaster.train(fit)
+            a1_forecaster.evaluate_test_set(calibration)
+            price_forecaster.train_and_select(fit, calibration)
+            projections = forecast_from_origin(crop_train, a1_forecaster, price_forecaster, len(crop_val))
 
             origin_row = crop_train.iloc[-1]
             origin_vol = float(origin_row["harvest_volume_mt"])
@@ -130,11 +137,11 @@ def run_walk_forward_evaluation(
                         snaive_price = origin_price
 
                     # A1 point forecast
-                    res1 = a1_forecaster.predict_row(target_row)
+                    res1 = projections[h - 1].supply
                     a1_pred = float(res1.point_forecast)
 
                     # A2 point forecast & SARIMAX baseline
-                    res2 = price_forecaster.forecast_step(target_row, horizon=h)
+                    res2 = projections[h - 1].price
                     a2_pred = float(res2.best_forecast)
                     a2_sar = float(res2.baseline_sarimax)
 
@@ -150,8 +157,8 @@ def run_walk_forward_evaluation(
                     h_data[h]["a2_sarimax"].append(a2_sar)
 
             # 2. Window-wide evaluations for SPI and overall metrics
-            for _, row in crop_val.iterrows():
-                res1 = a1_forecaster.predict_row(row)
+            for step_index, (_, row) in enumerate(crop_val.iterrows()):
+                res1 = projections[step_index].supply
                 act_vol = float(row["harvest_volume_mt"])
                 a1_true_all.append(act_vol)
                 a1_model_all.append(res1.point_forecast)
@@ -164,12 +171,12 @@ def run_walk_forward_evaluation(
                     forecast_supply_mt=res1.point_forecast,
                     month=int(row["month"]),
                     target_date=str(row["year_month"]),
-                    import_volume_mt=float(row.get("import_volume_mt", 0.0)),
+                    import_volume_mt=float(projections[step_index].row.get("import_volume_mt", 0.0)),
                 )
                 spi_true_labels.append(str(row.get("spi_class", "Balanced")))
                 spi_pred_labels.append(res3.spi_label)
 
-                res2 = price_forecaster.forecast_step(row, horizon=1)
+                res2 = projections[step_index].price
                 a2_true_all.append(float(row["wholesale_price_rs_kg"]))
                 a2_model_all.append(res2.best_forecast)
                 a2_base_all.append(res2.baseline_sarimax)

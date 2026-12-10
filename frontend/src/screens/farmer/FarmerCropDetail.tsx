@@ -179,6 +179,7 @@ export function FarmerCropDetail({
         <div className="mx-auto max-w-md">
           <button
             onClick={() => onChoose(crop)}
+            disabled={crop.plantingPaused}
             type="button"
             className="w-full flex items-center justify-center gap-2 rounded-2xl bg-emerald-700 hover:bg-emerald-800 active:scale-[0.98] py-4 text-center text-sm font-bold text-white shadow-lg shadow-emerald-700/25 transition"
           >

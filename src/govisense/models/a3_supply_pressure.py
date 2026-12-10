@@ -197,8 +197,8 @@ class SupplyPressureEngine:
         s_low = supply_low_mt if supply_low_mt is not None else forecast_supply_mt * ratio_p10
         s_high = supply_high_mt if supply_high_mt is not None else forecast_supply_mt * ratio_p90
 
-        eff_low = (s_low * net_retention) + (import_volume_mt * 0.40)
-        eff_high = (s_high * net_retention) + (import_volume_mt * 0.40)
+        eff_low = (s_low * net_retention) + (import_volume_mt * settings.import_absorption_factor)
+        eff_high = (s_high * net_retention) + (import_volume_mt * settings.import_absorption_factor)
 
         # Low scenario (10th percentile yield vs projected demand)
         gap_low = eff_low - projected_demand

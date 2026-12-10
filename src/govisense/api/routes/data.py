@@ -184,7 +184,6 @@ def get_adoption_summary(
             },
             "recommendation_adherence": {
                 "followed_yes_count": 0,
-                "followed_partly_count": 0,
                 "followed_no_count": 0,
                 "adherence_pct": None,
                 "sample_size": 0,
@@ -211,9 +210,8 @@ def get_adoption_summary(
     coverage_pct = round((total_reported_ha / target_area_ha) * 100.0, 1)
 
     followed_yes = sum(1 for r in reports if str(r.followed_recommendation).lower() in ("yes", "true", "followed"))
-    followed_partly = sum(1 for r in reports if str(r.followed_recommendation).lower() == "partly")
     followed_no = sum(1 for r in reports if str(r.followed_recommendation).lower() in ("no", "false"))
-    total_responses = followed_yes + followed_partly + followed_no
+    total_responses = followed_yes + followed_no
     adherence_pct = round((followed_yes / total_responses) * 100.0, 1) if total_responses > 0 else None
 
     total_harvest_kg = sum(float(h.harvest_quantity_kg) for h in harvests)
@@ -242,7 +240,6 @@ def get_adoption_summary(
         },
         "recommendation_adherence": {
             "followed_yes_count": followed_yes,
-            "followed_partly_count": followed_partly,
             "followed_no_count": followed_no,
             "adherence_pct": adherence_pct,
             "sample_size": total_responses,

@@ -29,6 +29,7 @@ from govisense.db.lookups import (
     ensure_farmer_profile,
     normalize_sale_channel,
     resolve_season_id,
+    normalize_crop_id,
 )
 from govisense.db.models import HarvestReportModel, PlantingReportModel, SeasonModel
 from govisense.db.session import db_write_lock, get_db_session, get_session, init_db
@@ -343,7 +344,7 @@ class PlantingReportStore:
                 with get_session() as session:
                     q = session.query(PlantingReportModel)
                     if crop_id:
-                        q = q.filter(PlantingReportModel.crop_id == crop_id)
+                        q = q.filter(PlantingReportModel.crop_id == normalize_crop_id(crop_id))
                     if season:
                         q = q.join(SeasonModel).filter(SeasonModel.label == season)
                     db_rows = q.order_by(PlantingReportModel.submitted_at.desc()).all()
@@ -354,17 +355,19 @@ class PlantingReportStore:
 
         results = self._reports
         if crop_id:
-            results = [r for r in results if r.crop_id == crop_id]
+            results = [r for r in results if normalize_crop_id(r.crop_id) == normalize_crop_id(crop_id)]
         if season:
             results = [r for r in results if r.season == season]
         return results
 
-    def get_total_reported_area(self, crop_id: str, season: str) -> float:
+    def get_total_reported_area(self, crop_id: str, season: str, as_of=None) -> float:
         """
         Returns sum of actual_area_ha for the given crop and season.
         If actual_area_ha is 0, falls back to planned_area_ha.
         """
         matched = self.get_reports(crop_id=crop_id, season=season)
+        if as_of is not None:
+            matched = [r for r in matched if r.timestamp and r.timestamp[:10] <= as_of.isoformat()]
         total = sum(
             r.actual_area_ha if r.actual_area_ha > 0 else r.planned_area_ha
             for r in matched
@@ -375,7 +378,7 @@ class PlantingReportStore:
         self,
         crop_id: str,
         season: str,
-        target_month: int = 4,
+        target_month: Optional[int] = None,
         suitable_land_ha: Optional[float] = None,
     ) -> ReTriggerResult:
         """
@@ -386,12 +389,13 @@ class PlantingReportStore:
         from govisense.models.demand_estimator import DemandEstimator
         from govisense.data.crop_requirements import get_crop_requirements
 
+        target_month = target_month or datetime.now(timezone.utc).month
         demand_est = DemandEstimator()
         dem_res = demand_est.estimate(crop_id, target_month)
         season_demand = dem_res.demand_mt * 4.0
 
         reqs = get_crop_requirements()
-        req = reqs.get(crop_id)
+        req = reqs.get(crop_id) or reqs.get("chilli_green" if crop_id == "chilli" else crop_id)
         yield_mid = req.yield_mid_mt_ha if req else 15.5
         loss_pct = req.loss_pct if req else 0.15
 
@@ -422,18 +426,20 @@ class PlantingReportStore:
         )
 
         spi_engine = SupplyPressureEngine()
-        prev_supply = prev_ta.a_target_ha * yield_mid * (1.0 - loss_pct)
-        new_supply = total_reported * yield_mid * (1.0 - loss_pct)
+        prev_supply = prev_ta.a_target_ha * yield_mid
+        new_supply = total_reported * yield_mid
 
         prev_spi = spi_engine.compute_spi(
             crop=crop_id,
             forecast_supply_mt=prev_supply / 4.0,
             month=target_month,
+            loss_pct=loss_pct,
         )
         new_spi = spi_engine.compute_spi(
             crop=crop_id,
             forecast_supply_mt=new_supply / 4.0,
             month=target_month,
+            loss_pct=loss_pct,
         )
 
         oversupply_stop = total_reported >= 1.10 * new_ta.a_target_ha

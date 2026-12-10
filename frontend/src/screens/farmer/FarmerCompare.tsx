@@ -138,7 +138,7 @@ export function FarmerCompare({
                               : "bg-amber-100 text-amber-900"
                         }`}
                       >
-                        SPI {c.spiScore}×
+                        {c.spiScore === null ? "Market forecast unavailable" : `SPI ${c.spiScore}×`}
                       </span>
                     </td>
                   ))}

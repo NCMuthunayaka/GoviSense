@@ -8,6 +8,8 @@ Provides Crop Suitability Scorer Top 3 recommendations, 110% oversupply stop rul
 from __future__ import annotations
 
 import logging
+import math
+import pandas as pd
 from datetime import date, datetime, timezone
 from typing import Optional, Dict, Any
 
@@ -35,6 +37,7 @@ from govisense.models.suitability_scorer import SuitabilityScorer
 from govisense.models.demand_estimator import DemandEstimator
 from govisense.models.a3_supply_pressure import SupplyPressureEngine
 from govisense.models.target_area import TargetAreaCalculator
+from govisense.models.advisor_forecasts import advisor_projection
 from govisense.data.crop_requirements import get_crop_requirements
 from govisense.provenance import compute_data_version, compute_model_version, get_git_commit, compute_dataset_provenance
 
@@ -76,23 +79,45 @@ class FarmerProfileCreateOrUpdate(BaseModel):
     language: str = "si"
 
 
+@router.get("/api/farmer/crops")
+def list_farmer_crop_catalog():
+    """Return crop choices from the validated agronomic requirements catalog."""
+    crops = get_crop_requirements()
+    return {
+        "crops": [
+            {
+                "crop_id": requirement.crop_id,
+                "crop_name": requirement.crop_name_en,
+                "crop_name_si": requirement.crop_name_si,
+                "crop_name_ta": _CROP_TAMIL_NAMES.get(requirement.crop_id, requirement.crop_name_en),
+                "planting_months": requirement.planting_months(),
+                "duration_months": requirement.duration_months,
+            }
+            for requirement in crops.values()
+        ],
+        "data_available": bool(crops),
+        "is_demo": False,
+        "source_type": "crop_requirements_catalog",
+    }
+
+
 @router.get("/api/farmer/top3", dependencies=[Depends(require_farmer)])
 def farmer_top3_recommendations(
     farmer_id: Optional[str] = Query(None),
-    soil_ph: Optional[float] = Query(None),
+    soil_ph: Optional[float] = Query(None, ge=0, le=14),
     soil_type: Optional[str] = Query(None),
     irrigation_type: Optional[str] = Query(None),
     irrigation_subtype: Optional[str] = Query(None),
     district: Optional[str] = Query(None),
     divisional_secretariat: Optional[str] = Query(None),
-    land_area_ha: Optional[float] = Query(None),
-    land_ha: Optional[float] = Query(None),
+    land_area_ha: Optional[float] = Query(None, gt=0, le=100),
+    land_ha: Optional[float] = Query(None, gt=0, le=100),
     season: Optional[str] = Query(None),
     planting_month: Optional[int] = Query(None, ge=1, le=12),
     current_month: Optional[int] = Query(None, ge=1, le=12),
     is_rainfed: Optional[bool] = Query(None),
-    annual_rainfall_mm: Optional[float] = Query(None),
-    avg_temp_c: Optional[float] = Query(None),
+    annual_rainfall_mm: Optional[float] = Query(None, ge=0, le=10000),
+    avg_temp_c: Optional[float] = Query(None, ge=-20, le=60),
     zone: Optional[str] = Query(None),
     water_source: Optional[str] = Query(None),
     as_of: Optional[date] = Query(None),
@@ -126,24 +151,26 @@ def farmer_top3_recommendations(
         "planting_month": eff_month,
     }
 
-    if not isinstance(db, Session):
-        db = get_session()
-
     eff_district = district if isinstance(district, str) else "Anuradhapura"
     eff_irrigation = irrigation_type if isinstance(irrigation_type, str) else "irrigated"
-    eff_season = season if isinstance(season, str) else "Maha 2025/2026"
+    season_year = reference_date.year
+    default_season = (f"Maha {season_year}/{season_year + 1}" if eff_month >= 9 else
+                      f"Maha {season_year - 1}/{season_year}" if eff_month <= 2 else f"Yala {season_year}")
+    eff_season = season if isinstance(season, str) else default_season
     user_pid = getattr(current_user, "pseudonymous_id", None) or (
         current_user.get("pseudonymous_id") if isinstance(current_user, dict) else None
     )
     eff_farmer_id = farmer_id if isinstance(farmer_id, str) else (user_pid or "LK-AP-DEFAULT")
     eff_land = land_ha if isinstance(land_ha, (int, float)) else (land_area_ha if isinstance(land_area_ha, (int, float)) else 1.0)
+    if not math.isfinite(eff_land) or eff_land <= 0:
+        raise HTTPException(status_code=422, detail="Land area must be finite and positive")
     eff_rainfed = is_rainfed if isinstance(is_rainfed, bool) else (eff_irrigation.lower() == "rainfed")
 
     area_conditions = {
         "farmer_id": eff_farmer_id,
         "district": eff_district,
         "divisional_secretariat": divisional_secretariat if isinstance(divisional_secretariat, str) else "Nuwaragam Palatha Central",
-        "soil_ph": soil_ph if isinstance(soil_ph, (int, float)) else 6.5,
+        "soil_ph": soil_ph if isinstance(soil_ph, (int, float)) else None,
         "soil_type": soil_type if isinstance(soil_type, str) else "Reddish Brown Earth (RBE)",
         "irrigation_type": eff_irrigation,
         "irrigation_subtype": irrigation_subtype if isinstance(irrigation_subtype, str) else "major_irrigation",
@@ -157,6 +184,9 @@ def farmer_top3_recommendations(
         "total_land_ha": eff_land,
     }
 
+    assumed_inputs = [name for name, value in (("annual_rainfall_mm", annual_rainfall_mm),
+        ("avg_temp_c", avg_temp_c), ("soil_ph", soil_ph), ("zone", zone),
+        ("irrigation_type", irrigation_type)) if not isinstance(value, (str, int, float))]
     ranking = suitability_scorer.rank_crops(area_conditions)
     d_ver = compute_data_version()
     m_ver = compute_model_version()
@@ -172,15 +202,15 @@ def farmer_top3_recommendations(
             "model_version": m_ver,
             "model_cutoff": None,
             "data_age_days": None,
-            "data_quality": prov_meta["data_quality"],
+            "data_quality": "estimated",
             "is_demo": prov_meta["is_demo"],
             "data_available": True,
-            "source_type": "empirical_recommendation",
+            "source_type": "rule_based_advisory",
             "licence": "Open Government Data Licence - Sri Lanka (DOA / CBSL / HARTI)",
             "spi_formula": "SPI = (Forecast Supply + Imports) / Projected Demand",
             "demand_basis": "District hub share of national per-capita monthly demand",
             "db_fallback": prov_meta["db_fallback"],
-            "served_model": "SuitabilityScorer-v1.4",
+            "served_model": "SuitabilityScorer-with-market-gates",
             "assumptions_ref": "docs/assumptions.md",
             "farmer_id": eff_farmer_id,
             "season": eff_season,
@@ -191,15 +221,21 @@ def farmer_top3_recommendations(
     all_reqs = get_crop_requirements()
     top3_results = []
 
-    for scored_crop in ranking[:3]:
+    for scored_crop in ranking:
         crop_id = scored_crop.crop_id
         fit_score = scored_crop.score_0_100
-        confidence_badge = scored_crop.confidence
+        confidence_badge = "low" if assumed_inputs or scored_crop.confidence == "low" else "medium"
 
         req = all_reqs.get(crop_id)
+        if req is None:
+            continue
+        dur = int(math.ceil(req.duration_months))
+        planting_date = pd.Timestamp(reference_date).replace(month=eff_month, day=1)
+        harvest_date = planting_date + pd.DateOffset(months=dur)
+        harvest_month = harvest_date.month
         # Demand context
         try:
-            dem_result = demand_estimator.estimate(crop_id, eff_month, scenario="mid")
+            dem_result = demand_estimator.estimate(crop_id, harvest_month, scenario="mid")
             monthly_demand = dem_result.demand_mt
         except Exception as e:
             logger.error("Demand estimator failed for %s in month %d: %s", crop_id, eff_month, e)
@@ -209,12 +245,14 @@ def farmer_top3_recommendations(
             )
 
         # Check cumulative reported acreage and oversupply stop rule
-        total_reported = report_store.get_total_reported_area(crop_id, eff_season)
+        total_reported = report_store.get_total_reported_area(crop_id, eff_season, as_of=reference_date)
         yield_mid = req.yield_mid_mt_ha if req else 15.0
         loss_pct = req.loss_pct if req else 0.15
 
-        target_ha = round((monthly_demand * 4.0) / (yield_mid * (1.0 - loss_pct) * 1.05), 1)
-        remaining_target_ha = max(0.0, round(target_ha - total_reported, 1))
+        target = target_area_calc.compute(crop_id, eff_season, monthly_demand * 4.0,
+            yield_mid, loss_pct, a_reported=total_reported)
+        target_ha = target.a_target_ha
+        remaining_target_ha = target.a_rec_ha
 
         # 110% oversupply stop rule per Proposal Section 6
         is_target_full = bool(total_reported >= 1.10 * target_ha and target_ha > 0)
@@ -236,77 +274,68 @@ def farmer_top3_recommendations(
         expected_net_profit_per_acre = None
         monthly_price_ranges_12m = None
 
+        forecast_reason = "no_forecast"
+        forecast_cutoff = None
+        forecast_age = None
+        forecast_imports = 0.0
         try:
-            import govisense.api.main as api_main
-            api_main._ensure_models_loaded()
-            cached_df = api_main.cached_df
-            if cached_df is not None and model_crop_id in api_main.a1_models:
-                crop_df = cached_df[cached_df["crop"] == model_crop_id].sort_values("date")
-                if not crop_df.empty:
-                    latest_row = crop_df.iloc[-1]
-                    a1_res = api_main.a1_models[model_crop_id].predict_row(latest_row)
-                    a1_forecast_supply_mt = float(a1_res.point_forecast)
+            projection = advisor_projection(model_crop_id, reference_date.isoformat(), d_ver)
+            forecast_reason = projection["reason"]
+            forecast_cutoff = projection.get("cutoff")
+            forecast_age = projection.get("age_days")
+            steps = projection["steps"]
+            selected = next((step for step in steps if pd.Timestamp(step.row["date"]).to_period("M") == harvest_date.to_period("M")), None)
+            if selected is not None:
+                a1_forecast_supply_mt = float(selected.supply.point_forecast)
+                forecast_imports = float(selected.row.get("import_volume_mt", 0.0))
+                price = selected.price
+                p10, p50, p90 = price.lower_bound, price.best_forecast, price.upper_bound
+                price_forecast = {"p10_rs_kg": p10, "p50_rs_kg": p50, "p90_rs_kg": p90,
+                    "target_month": harvest_date.strftime("%Y-%m"), "interval_kind": "scenario_bounds",
+                    "coverage_guaranteed": False, "served_model": price.served_model}
+                profit_range = {"p10_rs_kg": p10, "p90_rs_kg": p90}
+                expected_net_profit_per_acre = {
+                    "p10_rs_per_acre": round((req.yield_low_mt_ha * 1000 * (1-loss_pct) * p10 - req.cost_per_ha_rs) * 0.404686, 1),
+                    "p90_rs_per_acre": round((req.yield_high_mt_ha * 1000 * (1-loss_pct) * p90 - req.cost_per_ha_rs) * 0.404686, 1),
+                    "basis": "wholesale_revenue_less_catalog_costs; farmgate_margin_not_available",
+                    "interval_kind": "scenario_bounds",
+                }
+                monthly_price_ranges_12m = [{"month": i + 1, "target_month": str(step.row["year_month"]),
+                    "p10_rs_kg": step.price.lower_bound, "p50_rs_kg": step.price.best_forecast,
+                    "p90_rs_kg": step.price.upper_bound, "interval_kind": "scenario_bounds",
+                    "coverage_guaranteed": False} for i, step in enumerate(
+                        [x for x in steps if pd.Timestamp(x.row["date"]) >= planting_date][:12])]
+                forecast_reason = None
+            elif not forecast_reason:
+                forecast_reason = "harvest_date_outside_projection"
+        except (ValueError, RuntimeError, KeyError, TypeError) as err:
+            forecast_reason = "forecast_unavailable"
+            logger.warning("Forecast unavailable for %s: %s", crop_id, err)
 
-            if cached_df is not None and model_crop_id in api_main.a2_models:
-                crop_df = cached_df[cached_df["crop"] == model_crop_id].sort_values("date")
-                if not crop_df.empty:
-                    latest_row = crop_df.iloc[-1]
-                    a2_res = api_main.a2_models[model_crop_id].forecast_step(latest_row, horizon=1)
-                    p10 = round(float(a2_res.lower_bound), 1)
-                    p50 = round(float(a2_res.best_forecast), 1)
-                    p90 = round(float(a2_res.upper_bound), 1)
-                    profit_range = {"p10_rs_kg": p10, "p90_rs_kg": p90}
-                    price_forecast = {"p10_rs_kg": p10, "p50_rs_kg": p50, "p90_rs_kg": p90}
-
-                    # Conformal multi-month price intervals (horizons 1..12) directly from A2 model
-                    monthly_price_ranges_12m = []
-                    for m in range(1, 13):
-                        step_res = api_main.a2_models[model_crop_id].forecast_step(latest_row, horizon=m)
-                        monthly_price_ranges_12m.append({
-                            "month": m,
-                            "p10_rs_kg": round(float(step_res.lower_bound), 1),
-                            "p50_rs_kg": round(float(step_res.best_forecast), 1),
-                            "p90_rs_kg": round(float(step_res.upper_bound), 1),
-                        })
-
-                    yield_kg_acre = yield_mid * 0.4047 * 1000.0
-                    cost_acre = (req.cost_per_ha_rs if req else 150000.0) * 0.4047
-                    yield_low_kg_ha = (req.yield_low_mt_ha if req else yield_mid * 0.8) * 1000.0
-                    yield_high_kg_ha = (req.yield_high_mt_ha if req else yield_mid * 1.2) * 1000.0
-                    cost_ha = (req.cost_per_ha_rs if req else 150000.0)
-                    expected_net_profit_per_acre = {
-                        "p10_rs_per_acre": round(yield_kg_acre * p10 - cost_acre, 1),
-                        "p90_rs_per_acre": round(yield_kg_acre * p90 - cost_acre, 1),
-                        "p10_total_profit_lkr": round(((yield_low_kg_ha * p10) - cost_ha) * rec_ha, 1),
-                        "p90_total_profit_lkr": round(((yield_high_kg_ha * p90) - cost_ha) * rec_ha, 1),
-                    }
-        except Exception as err:
-            logger.warning("Failed to evaluate A1/A2 models for %s: %s", crop_id, err)
-
-        dur = req.duration_months if req else 3
-        harvest_month = ((eff_month + dur - 1) % 12) + 1
         planting_window = (
             f"Month {req.plant_start_month}–{req.plant_end_month}" if req else f"Month {eff_month}"
         )
-        harvest_period = f"Month {harvest_month} (approx)"
+        harvest_period = f"{harvest_date:%Y-%m} (approx)"
 
         if a1_forecast_supply_mt is not None:
             spi_res = spi_engine.compute_spi(
                 crop=model_crop_id,
                 forecast_supply_mt=a1_forecast_supply_mt,
                 month=harvest_month,
-                target_date=f"Month {harvest_month}",
+                target_date=harvest_date.strftime("%Y-%m"),
+                import_volume_mt=forecast_imports,
+                loss_pct=loss_pct,
             )
             spi_band = spi_res.spi_label
             spi_ratio = spi_res.spi_ratio
-            supply_quality = "real"
+            supply_quality = "conditional_projection"
         else:
             spi_band = "Unknown"
             spi_ratio = None
             supply_quality = "no_supply_data"
 
         exp_yield = round(rec_ha * yield_mid, 2)
-        floor_price = settings.crops[crop_id].min_fair_farmgate_price if crop_id in settings.crops else 120.0
+        floor_price = settings.crops[model_crop_id].min_fair_farmgate_price if model_crop_id in settings.crops else None
         cost_ha = req.cost_per_ha_rs if req else None
         cost_acre = round(cost_ha * 0.404686) if cost_ha is not None else None
 
@@ -317,17 +346,25 @@ def farmer_top3_recommendations(
             "crop_name_si": req.crop_name_si if req else scored_crop.crop_name,
             "crop_name_ta": _CROP_TAMIL_NAMES.get(crop_id, scored_crop.crop_name),
             "fit_score": fit_score,
-            "confidence_badge": confidence_badge,
+            "confidence_badge": "low" if forecast_reason else confidence_badge,
+            "assumed_inputs": assumed_inputs,
+            "forecast_unavailable_reason": forecast_reason,
+            "model_cutoff": forecast_cutoff,
+            "data_age_days": forecast_age,
+            "forecast_assumptions": ["Future weather, planting, yield and imports use persistence scenarios", "Demand and costs use catalog estimates"],
+            "demand_data_quality": "estimated",
+            "demand_source": dem_result.source_note,
             "suitability_reasons": scored_crop.reasons,
+            "planting_window_fits": scored_crop.planting_window_fits,
             "supply_forecast_mt": a1_forecast_supply_mt,
             "supply_data_quality": supply_quality,
             "profit_range_rs_kg": profit_range,
             "price_forecast": price_forecast,
-            "price_data_quality": "real" if price_forecast is not None else "no_price_data",
+            "price_data_quality": "conditional_projection" if price_forecast is not None else "no_price_data",
             "fair_floor_price_rs_kg": floor_price,
             "expected_net_profit_per_acre": expected_net_profit_per_acre,
             "monthly_price_ranges_12m": monthly_price_ranges_12m,
-            "risk_level": "Low" if fit_score >= 70 else "Medium",
+            "risk_level": "High" if is_target_full or spi_band == "Glut" or not scored_crop.planting_window_fits else "Unknown" if forecast_reason else "Medium",
             "water_need_mm_season": req.water_mm_season if req else None,
             "planting_window": planting_window,
             "harvest_period": harvest_period,
@@ -341,7 +378,8 @@ def farmer_top3_recommendations(
             "licence": "Open Government Data Licence - Sri Lanka (DOA / CBSL / HARTI)",
             "spi_formula": "SPI = (Forecast Supply + Imports) / Projected Demand",
             "demand_basis": "District hub share of national per-capita monthly demand",
-            "primary_fertilizer": "NPK + Compost",
+            "primary_fertilizer": None,
+            "soil_requirement": f"pH {req.soil_ph_min}?{req.soil_ph_max} (catalog range)",
             "allocated_ha": rec_ha,
             "allocated_area_ha": rec_ha,
             "recommended_ha": rec_ha,
@@ -352,28 +390,36 @@ def farmer_top3_recommendations(
             "remaining_target_ha": remaining_target_ha,
             "is_target_full": is_target_full,
             "stop_rule_triggered": is_target_full,
-            "status": "PAUSED" if is_target_full else "APPROVED",
+            "status": "PAUSED" if is_target_full or remaining_target_ha <= 0 or spi_band == "Glut" or not scored_crop.planting_window_fits or fit_score < 60 else "ADVISORY",
             "target_full_warning": target_full_warning,
             "data_available": True,
-            "is_demo": False,
-            "source_type": "empirical_recommendation",
+            "is_demo": prov_meta["is_demo"],
+            "source_type": "rule_based_advisory",
         })
 
-    d_ver = compute_data_version()
-    m_ver = compute_model_version()
-    g_commit = get_git_commit()
-    prov_meta = compute_dataset_provenance()
-    model_cutoff = None
-    data_age_days = None
-    try:
-        import govisense.api.main as api_main
-        cdf = getattr(api_main, "cached_df", None)
-        if cdf is not None and "date" in cdf.columns and len(cdf) > 0:
-            max_dt = cdf["date"].max()
-            model_cutoff = str(max_dt)[:10]
-            data_age_days = max(0, (datetime.now() - datetime.fromisoformat(model_cutoff)).days)
-    except Exception:
-        pass
+    # Rank all candidates before selection. No simultaneous allocation may exceed farm land.
+    top3_results.sort(key=lambda c: (
+        c["status"] != "PAUSED",
+        c["forecast_unavailable_reason"] is None,
+        c["fit_score"],
+        (c["expected_net_profit_per_acre"] or {}).get("p10_rs_per_acre", float("-inf")),
+    ), reverse=True)
+    top3_results = top3_results[:3]
+    land_remaining = eff_land
+    for index, item in enumerate(top3_results):
+        area = 0.0 if item["status"] == "PAUSED" else min(item["recommended_ha"], land_remaining)
+        area = math.floor(max(0.0, area) * 100) / 100
+        land_remaining = max(0.0, land_remaining - area)
+        item.update(rank=index + 1, recommended_ha=area, allocated_ha=area, allocated_area_ha=area,
+                    expected_yield_mt=round(area * item["expected_yield_mt_ha"], 2))
+        profit = item["expected_net_profit_per_acre"]
+        if profit:
+            profit["p10_total_profit_lkr"] = round(profit["p10_rs_per_acre"] * area / 0.404686, 1)
+            profit["p90_total_profit_lkr"] = round(profit["p90_rs_per_acre"] * area / 0.404686, 1)
+    cutoffs = [item["model_cutoff"] for item in top3_results if item["model_cutoff"]]
+    ages = [item["data_age_days"] for item in top3_results if item["data_age_days"] is not None]
+    model_cutoff = min(cutoffs) if cutoffs else None
+    data_age_days = max(ages) if ages else None
 
     return {
         **date_metadata,
@@ -382,15 +428,15 @@ def farmer_top3_recommendations(
         "model_version": m_ver,
         "model_cutoff": model_cutoff,
         "data_age_days": data_age_days,
-        "data_quality": prov_meta["data_quality"],
+        "data_quality": "estimated",
         "is_demo": prov_meta["is_demo"],
         "data_available": True,
-        "source_type": "empirical_recommendation",
+        "source_type": "rule_based_advisory",
         "licence": "Open Government Data Licence - Sri Lanka (DOA / CBSL / HARTI)",
         "spi_formula": "SPI = (Forecast Supply + Imports) / Projected Demand",
         "demand_basis": "District hub share of national per-capita monthly demand",
         "db_fallback": prov_meta["db_fallback"],
-        "served_model": "SuitabilityScorer-v1.4",
+        "served_model": "SuitabilityScorer-with-market-gates",
         "assumptions_ref": "docs/assumptions.md",
         "farmer_id": eff_farmer_id,
         "season": eff_season,

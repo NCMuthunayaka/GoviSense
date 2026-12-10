@@ -25,6 +25,7 @@ export function CropCard({
 
   // Risk styling mapping
   const riskMeta = {
+    unknown: { badgeBg: "bg-stone-100 text-stone-700 border-stone-300", dot: "bg-stone-400" },
     shortage: {
       badgeBg: "bg-rose-100 text-rose-800 border-rose-300",
       dot: "bg-rose-500",
@@ -169,6 +170,8 @@ export function CropCard({
 
           <button
             onClick={() => onChoose(crop)}
+            disabled={crop.plantingPaused}
+            title={crop.plantingPaused ? "Planting is paused for this crop" : undefined}
             type="button"
             className="flex items-center justify-center gap-1.5 rounded-2xl bg-emerald-700 hover:bg-emerald-800 active:scale-[0.98] py-3 text-xs font-bold text-white shadow-md shadow-emerald-700/20 transition"
           >

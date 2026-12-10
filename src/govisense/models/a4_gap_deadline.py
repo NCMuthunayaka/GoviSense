@@ -188,7 +188,7 @@ class GapFillingOptimizer:
             matching_spi = next((r for r in spi_results if r.crop == crop_id), None)
             if matching_spi:
                 # Conventional gap: demand - supply
-                gap = matching_spi.projected_demand_mt - matching_spi.forecast_supply_mt
+                gap = -matching_spi.gap_mt
             else:
                 gap = 0.0
             crop_gaps[crop_id] = gap
@@ -267,10 +267,10 @@ class GapFillingOptimizer:
                 d_area, h_buf, i_q = 0.0, 0.0, 0.0
 
             gap_val = crop_gaps.get(crop_id, 0.0)
-            s_low_val = spi_res.scenarios["low"].supply_mt if (spi_res and spi_res.scenarios) else None
-            s_high_val = spi_res.scenarios["high"].supply_mt if (spi_res and spi_res.scenarios) else None
+            s_low_val = (spi_res.projected_demand_mt + spi_res.scenarios["low"].gap_mt) if (spi_res and spi_res.scenarios) else None
+            s_high_val = (spi_res.projected_demand_mt + spi_res.scenarios["high"].gap_mt) if (spi_res and spi_res.scenarios) else None
             d_demand = spi_res.projected_demand_mt if spi_res else 5000.0
-            d_supply = spi_res.forecast_supply_mt if spi_res else 5000.0
+            d_supply = spi_res.projected_demand_mt + spi_res.gap_mt if spi_res else 0.0
 
             # Compute gap & deadline metrics
             gap_info = compute_gap_and_deadline(

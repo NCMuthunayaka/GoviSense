@@ -183,7 +183,9 @@ def load_and_train(init_database: bool = True):
         for crop in ["big_onion", "chilli"]:
             # AI 1
             a1 = HarvestVolumeForecaster(crop=crop)
-            a1.train(df)
+            cutoff = df["date"].max() - pd.DateOffset(months=6)
+            a1.train(df[df["date"] <= cutoff])
+            a1.evaluate_test_set(df[df["date"] > cutoff])
             new_a1[crop] = a1
 
             # AI 2
@@ -514,7 +516,7 @@ def submit_user_survey(payload: UserSurveyPayload):
 
 @app.get("/api/forecasts/latest")
 def get_latest_forecasts(crop: Optional[str] = None):
-    """Returns real-time outputs from AI 1, AI 2, AI 3, and AI 4."""
+    """Returns model estimates for the latest observed period, with provenance."""
     _ensure_models_loaded()
     results = {}
     spi_list = []
@@ -533,16 +535,9 @@ def get_latest_forecasts(crop: Optional[str] = None):
             )
         a1_res = a1_models[crop].predict_row(latest_row)
         
-        # Check if there are ground reports submitted for this crop
-        rep_area = (
-            report_store.get_total_reported_area(crop, "Maha")
-            + report_store.get_total_reported_area(crop, "Maha 2025/2026")
-            + report_store.get_total_reported_area(crop, "Upcoming")
-        )
-        if rep_area > 0:
-            effective_supply_mt = round(a1_res.point_forecast + (rep_area * 15.0 * 0.85), 1)
-        else:
-            effective_supply_mt = a1_res.point_forecast
+        # Reported acreage is tracked separately: adding it to fitted historical
+        # production would double-count overlapping farms and mismatch seasons.
+        effective_supply_mt = a1_res.point_forecast
 
         # AI 3
         spi_res = spi_engine.compute_spi(
@@ -577,7 +572,8 @@ def get_latest_forecasts(crop: Optional[str] = None):
             "target_period": str(latest_row["year_month"]),
             "data_available": True,
             "is_demo": False,
-            "source_type": "empirical_pipeline",
+            "source_type": "historical_model_estimate",
+            "forecast_note": "Estimate for the observed period; not a future forecast or held-out accuracy result",
             "ai1_harvest_forecast": {
                 "point_forecast_mt": a1_res.point_forecast,
                 "lower_bound_10_mt": a1_res.lower_bound_10,
@@ -739,7 +735,8 @@ def get_latest_forecasts(crop: Optional[str] = None):
         "data_age_days": data_age_days,
         "data_available": True,
         "is_demo": prov_meta["is_demo"],
-        "source_type": "empirical_pipeline",
+        "source_type": "historical_model_estimate",
+            "forecast_note": "Estimate for the observed period; not a future forecast or held-out accuracy result",
         "db_fallback": db_fallback,
         "notes": notes,
         "served_model": "LightGBM-v2.1",

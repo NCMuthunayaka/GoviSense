@@ -7,8 +7,8 @@ Pilot: Anuradhapura (Big Onion, Chilli)
 Approach:
   - Core Agronomic Accounting Model:
       expected_production = planted_area × expected_yield × (1 - post_harvest_loss)
-  - Regularized ML Residual Correction:
-      LightGBM regressor predicting deviation from agronomic accounting
+  - Regularized ML Forecast:
+      LightGBM regressor predicting historical harvest volume directly
       conditioned on weather anomalies (rainfall, temperature) and lag features.
   - Conformal Prediction Interval:
       Scaled quantiles (p10, p90) calibrated for nominal 80% coverage.
@@ -153,7 +153,7 @@ class HarvestVolumeForecaster:
     Harvest volume forecaster for a single crop.
 
     Core: Agronomic Accounting Model (area * yield * (1 - loss))
-    ML: Regularized LightGBM predicts residual deviations from weather anomalies.
+    ML: Regularized LightGBM predicts harvest volumes from lagged observations.
     Intervals: Conformal calibration for nominal 80% coverage.
     Fallback: Clamps or falls back to seasonal naive if holdout WAPE > 1.0.
     """
@@ -320,9 +320,9 @@ class HarvestVolumeForecaster:
             wape_model=round(self.wape_model, 4),
             wape_baseline=round(self.wape_baseline, 4),
             wape_clamped=self.wape_clamped,
-            model_classification="agreement with CPP plan",
-            data_quality="partial",
-            method="plan-based agronomic accounting",
+            model_classification="historical_harvest_forecast",
+            data_quality="estimated",
+            method="LightGBM harvest-volume regression with baseline selection",
         )
 
     def evaluate_test_set(self, test_df: pd.DataFrame) -> dict[str, Any]:
@@ -330,14 +330,13 @@ class HarvestVolumeForecaster:
         Evaluate model vs seasonal naive on test set with WAPE.
         Calibrates conformal intervals for 80% coverage and flags if WAPE > 1.0.
         """
+        if "source" in test_df:
+            test_df = test_df[test_df["source"] == "real"]
         crop_test = cast(
             pd.DataFrame, test_df.loc[test_df["crop"] == self.crop]
         ).dropna(subset=self.features + ["harvest_volume_mt"])
         if len(crop_test) == 0:
-            return {
-                "crop": self.crop, "test_samples": 0,
-                "wape_model": None, "wape_baseline": None, "source": "baseline",
-            }
+            raise ValueError("No real calibration observations for harvest model")
 
         y_true = np.asarray(crop_test["harvest_volume_mt"].to_numpy(), dtype=float)
         X_test = crop_test[self.features]

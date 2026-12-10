@@ -971,7 +971,7 @@ class _FarmerPageState extends State<FarmerPage> {
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: LocalizedText(
-                          crop.risk == MarketRisk.balanced
+                          !crop.hasSpiData ? 'Market forecast unavailable' : crop.risk == MarketRisk.balanced
                               ? 'Balanced'
                               : crop.risk == MarketRisk.shortage
                               ? 'High Demand'
@@ -1264,7 +1264,10 @@ class _FarmerPageState extends State<FarmerPage> {
                 const SizedBox(height: 10),
 
                 // Mini SPI Gauge
-                MiniGaugeWidget(score: crop.spiScore, risk: crop.risk),
+                if (crop.hasSpiData)
+                  MiniGaugeWidget(score: crop.spiScore, risk: crop.risk)
+                else
+                  const LocalizedText('Market forecast unavailable'),
                 const SizedBox(height: 14),
 
                 // Actions
@@ -1281,7 +1284,7 @@ class _FarmerPageState extends State<FarmerPage> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: ElevatedButton(
-                        onPressed: () {
+                        onPressed: crop.stopRuleTriggered ? null : () {
                           setState(() {
                             _selectedCropId = crop.id;
                             _selectedIndex = 2; // Jump to report wizard

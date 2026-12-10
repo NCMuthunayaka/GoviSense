@@ -12,8 +12,10 @@ import {
   submitPlantingReportApi,
   submitHarvestReportApi,
   fetchServerIdentity,
+  askOfficerInquiryApi,
   type ServerIdentity,
 } from "../api"
+import { getSriLankaSeason } from "../utils/sriLankaSeason"
 
 // Identity is populated only from an authenticated backend response.
 export const initialFarmerProfile: FarmerProfileData = {
@@ -48,122 +50,57 @@ const CROP_IMAGE_MAP: Record<string, { image: string; photoCredit: string; scien
   },
 }
 
-function mapApiCropToCropItem(raw: any, landAcres: number): CropItem {
+export function mapApiCropToCropItem(raw: any, _landAcres: number): CropItem {
+  const localized = (text: string): LocalizedString => ({ en: text, si: text, ta: text })
+  const unavailable = { en: "Unavailable", si: "??? ?? ?????", ta: "?????????????" }
+  const finite = (value: unknown): number | null =>
+    typeof value === "number" && Number.isFinite(value) ? value : null
   const cropId = String(raw.crop_id || "").toLowerCase()
   const nameEn = String(raw.crop_name || cropId.replace(/_/g, " "))
-  const nameSi = cropId.includes("onion")
-    ? "ලොකු ලූනු"
-    : cropId.includes("chilli")
-    ? "අමු මිරිස්"
-    : cropId.includes("gram")
-    ? "මුං ඇට"
-    : "ඉරිඟු"
-  const nameTa = cropId.includes("onion")
-    ? "பெரிய வெங்காயம்"
-    : cropId.includes("chilli")
-    ? "பச்சை மிளகாய்"
-    : cropId.includes("gram")
-    ? "பச்சைப் பயறு"
-    : "மக்காச்சோளம்"
-
-  const priceObj = raw.price_forecast || raw.profit_range_rs_kg || {}
-  const p10 = Number(priceObj.p10_rs_kg ?? 180)
-  const p50 = Number(priceObj.p50_rs_kg ?? 260)
-  const p90 = Number(priceObj.p90_rs_kg ?? 340)
-
-  const spiBand = String(raw.spi_band_at_harvest || "Balanced").toLowerCase()
-  let risk: MarketRisk = "balanced"
-  if (spiBand.includes("shortage")) risk = "shortage"
-  else if (spiBand.includes("glut") || spiBand.includes("oversupply")) risk = "oversupply"
-
-  const waterMm = Number(raw.water_need_mm_season ?? 400)
-  const waterNeed: 1 | 2 | 3 = waterMm <= 350 ? 1 : waterMm >= 600 ? 3 : 2
-
-  const meta = CROP_IMAGE_MAP[cropId] || {
+  const profit = raw.expected_net_profit_per_acre
+  const minProfit = finite(profit?.p10_rs_per_acre)
+  const maxProfit = finite(profit?.p90_rs_per_acre)
+  const band = String(raw.spi_band_at_harvest || "unknown").toLowerCase()
+  const spi = finite(raw.spi_ratio_at_harvest)
+  const risk: MarketRisk = spi === null ? "unknown" : band === "glut" ? "oversupply"
+    : band === "shortage" ? "shortage" : band === "balanced" ? "balanced" : "unknown"
+  const riskText = risk === "unknown" ? "Market forecast unavailable"
+    : risk === "oversupply" ? "Oversupply risk ? planting paused"
+    : risk === "shortage" ? "Estimated shortage ? prices are uncertain" : "Estimated balanced supply"
+  const waterMm = finite(raw.water_need_mm_season)
+  const waterNeed: 1 | 2 | 3 = waterMm !== null && waterMm <= 350 ? 1 : waterMm !== null && waterMm >= 600 ? 3 : 2
+  const meta = CROP_IMAGE_MAP[cropId] || CROP_IMAGE_MAP[cropId === "chilli_green" ? "chilli" : cropId] || {
     image: "https://images.unsplash.com/photo-1592417817098-8f3d6ef23a41?auto=format&fit=crop&w=800&q=80",
-    photoCredit: "Unsplash Contributor",
-    scientificName: "Cultivar spp.",
+    photoCredit: "Unsplash Contributor", scientificName: "",
   }
-
-  const reason = Array.isArray(raw.suitability_reasons) && raw.suitability_reasons.length > 0
-    ? raw.suitability_reasons[0]
-    : "Optimal agronomic match for Anuradhapura soil and rainfall."
-
-  const minProfit = Math.round(p10 * 600 * landAcres)
-  const maxProfit = Math.round(p90 * 600 * landAcres)
-
+  const yieldPerHa = finite(raw.expected_yield_mt_ha)
+  const cost = finite(raw.estimated_cost_per_acre_rs)
+  const fit = finite(raw.fit_score)
+  const confidence = String(raw.confidence_badge || "low").toLowerCase()
   return {
     id: cropId,
-    name: { en: nameEn, si: nameSi, ta: nameTa },
-    scientificName: meta.scientificName,
-    image: meta.image,
-    photoCredit: meta.photoCredit,
-    profitRange: {
-      min: minProfit,
-      max: maxProfit,
-      formatted: {
-        en: `Rs ${minProfit.toLocaleString()} – ${maxProfit.toLocaleString()}`,
-        si: `රු. ${minProfit.toLocaleString()} – ${maxProfit.toLocaleString()}`,
-        ta: `ரூ. ${minProfit.toLocaleString()} – ${maxProfit.toLocaleString()}`,
-      },
-    },
-    risk,
-    spiScore: Number(raw.spi_score ?? (risk === "oversupply" ? 1.35 : risk === "shortage" ? 0.72 : 1.0)),
-    perspectiveRisk: {
-      en: risk === "oversupply" ? "Watch supply · Over-planting risk" : risk === "shortage" ? "Deficit expected · Strong harvest price" : "Balanced market supply",
-      si: risk === "oversupply" ? "සැපයුම ගැන විමසිලිමත් වන්න" : risk === "shortage" ? "ඉහළ මිලක් සහතිකයි" : "සමබර ජාතික සැපයුම",
-      ta: risk === "oversupply" ? "வழங்கலைக் கவனிக்கவும்" : risk === "shortage" ? "அதிக விலை சாத்தியம்" : "சமநிலையான வழங்கல்",
-    },
-    waterNeed,
-    waterLabel: {
-      en: waterNeed === 1 ? "Low water need" : waterNeed === 2 ? "Moderate irrigation" : "High water demand",
-      si: waterNeed === 1 ? "අඩු ජල අවශ්‍යතාවය" : waterNeed === 2 ? "මධ්‍යස්ථ ජලය" : "වැඩි ජල අවශ්‍යතාවය",
-      ta: waterNeed === 1 ? "குறைந்த நீர் தேவை" : waterNeed === 2 ? "மிதமான பாசனம்" : "அதிக நீர் தேவை",
-    },
-    plantWindow: {
-      en: raw.planting_window || "Oct 15 – Nov 20",
-      si: "ඔක් 15 – නොවැ 20",
-      ta: "அக் 15 – நவ 20",
-    },
-    harvestWindow: {
-      en: raw.harvest_period || "Feb – Mar 2026",
-      si: "පෙබ – මාර්තු 2026",
-      ta: "பிப் – மார் 2026",
-    },
-    maturityDays: Number(raw.duration_months ? raw.duration_months * 30 : 90),
-    fitBadge: {
-      en: `${Math.round(raw.fit_score || 85)}% Match · Verified Advisor`,
-      si: `${Math.round(raw.fit_score || 85)}% ගැලපීම · කෘෂි උපදෙස්`,
-      ta: `${Math.round(raw.fit_score || 85)}% பொருத்தம் · விவசாய ஆலோசனை`,
-    },
-    confidence: "High",
-    provenance: "Agrarian Model v2.4",
-    fieldTip: {
-      en: reason,
-      si: "පසෙහි තෙතමනය රැක ගැනීමට පිදුරු ආවරණය යොදන්න.",
-      ta: "மண்ணின் ஈரப்பதத்தைப் பாதுகாக்க வைக்கோல் மூடாக்கு இடவும்.",
-    },
-    soilRequirement: {
-      en: "Well-drained Reddish Brown Earths (pH 6.0 - 7.5)",
-      si: "හොඳින් ජලය බැසයන රතු දුඹුරු පස (pH 6.0 - 7.5)",
-      ta: "நல்ல வடிகால் வசதியுள்ள செம்பழுப்பு மண் (pH 6.0 - 7.5)",
-    },
-    expectedYieldPerAcre: {
-      en: `${raw.expected_yield_mt ? (raw.expected_yield_mt * 1000).toLocaleString() : "2,500"} kg / acre`,
-      si: `අක්කරයකට කි.ග්‍රෑ. ${raw.expected_yield_mt ? (raw.expected_yield_mt * 1000).toLocaleString() : "2,500"}`,
-      ta: `ஏக்கருக்கு ${raw.expected_yield_mt ? (raw.expected_yield_mt * 1000).toLocaleString() : "2,500"} கிலோ`,
-    },
-    estimatedCostPerAcre: {
-      en: "Rs 65,000 / acre",
-      si: "රු. 65,000 / අක්කරයකට",
-      ta: "ரூ. 65,000 / ஏக்கருக்கு",
-    },
-    timeline: [
-      { phase: { en: "Land prep & basal fertilizer", si: "බිම් සැකසීම සහ මූලික පොහොර", ta: "நிலம் தயாரித்தல் மற்றும் உரம்" }, months: "Weeks 1-2" },
-      { phase: { en: "Sowing & early vegetative stage", si: "බීජ වැපිරීම සහ මුල් වර්ධනය", ta: "விதைப்பு மற்றும் ஆரம்ப வளர்ச்சி" }, months: "Weeks 3-5", isCritical: true },
-      { phase: { en: "Pod formation & moisture control", si: "කරල් හටගැනීම සහ ජල පාලනය", ta: "காய் உருவாக்கம் மற்றும் பாசனம்" }, months: "Weeks 6-9" },
-      { phase: { en: "Harvesting & drying", si: "අස්වනු නෙළීම සහ වියළීම", ta: "அறுவடை மற்றும் உலர்த்துதல்" }, months: "Weeks 10-12" },
-    ],
+    name: { en: nameEn, si: raw.crop_name_si || nameEn, ta: raw.crop_name_ta || nameEn },
+    scientificName: meta.scientificName, image: meta.image, photoCredit: meta.photoCredit,
+    profitRange: { min: minProfit, max: maxProfit,
+      formatted: minProfit === null || maxProfit === null ? unavailable
+        : localized(`Rs ${Math.round(minProfit).toLocaleString()} ? ${Math.round(maxProfit).toLocaleString()} (wholesale scenario)`) },
+    risk, spiScore: spi,
+    perspectiveRisk: localized(riskText),
+    waterNeed, waterLabel: waterMm === null ? unavailable : localized(`${waterMm} mm / season`),
+    plantWindow: raw.planting_window ? localized(raw.planting_window) : unavailable,
+    harvestWindow: raw.harvest_period ? localized(raw.harvest_period) : unavailable,
+    maturityDays: finite(raw.growing_duration_days) ?? 0,
+    fitBadge: fit === null ? unavailable : localized(`${Math.round(fit)}% agronomic match`),
+    confidence: raw.forecast_unavailable_reason === "stale_observations" ? "Outdated"
+      : confidence === "high" ? "High" : confidence === "medium" ? "Medium" : "Low",
+    provenance: raw.source_note || "Estimate; source unavailable",
+    fieldTip: localized([...(raw.suitability_reasons || []), ...(raw.forecast_assumptions || [])].join(". ") || "Further field information is needed"),
+    soilRequirement: raw.soil_requirement ? localized(raw.soil_requirement) : unavailable,
+    expectedYieldPerAcre: yieldPerHa === null ? unavailable : localized(`${Math.round(yieldPerHa * 1000 * 0.404686).toLocaleString()} kg / acre (catalog estimate)`),
+    estimatedCostPerAcre: cost === null ? unavailable : localized(`Rs ${Math.round(cost).toLocaleString()} / acre (catalog estimate)`),
+    plantingPaused: raw.status === "PAUSED",
+    allocatedHa: finite(raw.allocated_ha),
+    timeline: [],
   }
 }
 
@@ -217,9 +154,25 @@ export class FarmerService {
   async getAlerts(lang: "en" | "si" | "ta" = "si"): Promise<AlertItem[]> {
     try {
       const liveAlerts = await fetchAlerts()
-      if (Array.isArray(liveAlerts) && liveAlerts.length > 0) {
-        const mapped: AlertItem[] = liveAlerts.map((a: any) => ({
-          id: a.alert_id,
+      const records = Array.isArray(liveAlerts)
+        ? liveAlerts
+        : Array.isArray(liveAlerts?.alerts) ? liveAlerts.alerts : null
+      if (!records) throw new Error("Alert response did not contain an alert collection.")
+      const mapped: AlertItem[] = records.map((a: any) => {
+        const alertId = typeof a.alert_id === "string" ? a.alert_id : typeof a.id === "string" ? a.id : ""
+        if (!alertId) throw new Error("Alert response contains an item without an identifier.")
+        const contact = a.officer_contact
+        const officerContact = contact && typeof contact === "object"
+          ? {
+            name: typeof contact.name === "string" ? contact.name : undefined,
+            role: typeof contact.role === "string" ? contact.role : undefined,
+            phone: typeof contact.phone === "string" ? contact.phone : undefined,
+            email: typeof contact.email === "string" ? contact.email : undefined,
+            hours: typeof contact.hours === "string" ? contact.hours : undefined,
+          }
+          : undefined
+        return {
+          id: alertId,
           type: a.severity === "critical" ? "market" : a.type === "WEATHER_WARNING" ? "weather" : "officer",
           title: {
             en: a.type || "Market Advisory",
@@ -227,26 +180,29 @@ export class FarmerService {
             ta: a.type === "GLUT_WARNING" ? "அதிகப்படியான வழங்கல் எச்சரிக்கை" : "சந்தை ஆலோசனை",
           },
           message: {
-            en: a.message || "National market alert.",
-            si: a.message || "ජාතික වෙළඳපල දැනුම්දීම.",
-            ta: a.message || "தேசிய சந்தை அறிவிப்பு.",
+            en: a.message || "Alert details unavailable.",
+            si: a.message || "දැනුම්දීමේ විස්තර ලබාගත නොහැක.",
+            ta: a.message || "எச்சரிக்கை விவரங்கள் கிடைக்கவில்லை.",
           },
-          timestamp: a.created_at ? new Date(a.created_at).toLocaleTimeString() : "Recent",
+          timestamp: a.created_at ? new Date(a.created_at).toLocaleTimeString() : "Timestamp unavailable",
           isRead: Boolean(a.acknowledged),
           priority: a.severity === "critical" ? "high" : a.severity === "warning" ? "medium" : "low",
-          officerContact: {
-            name: "D. Nimal",
-            role: "District Planning Officer (DOA)",
-            phone: "+94 25 226 7100",
-          },
-        }))
-        this.alerts = mapped
-        return mapped
-      }
-    } catch {
-      // offline fallback
+          officerContact,
+        }
+      })
+      this.alerts = mapped
+      return mapped
+    } catch (error) {
+      console.warn("Could not load backend farmer alerts", error)
     }
     return [...this.alerts]
+  }
+
+  async askOfficerInquiry(alertId: string, question: string): Promise<void> {
+    const profile = await this.getProfile()
+    if (!profile.farmerId) throw new Error("Backend farmer identity is unavailable.")
+    if (!question.trim()) throw new Error("Enter a question before sending.")
+    await askOfficerInquiryApi(alertId, question.trim(), profile.farmerId)
   }
 
   async markAlertRead(alertId: string): Promise<void> {
@@ -294,6 +250,9 @@ export class FarmerService {
     plantingDate: string
     irrigationType: "Rainfed" | "Minor Tank" | "Major Irrigation" | "Agro-well"
     seedSource: "Certified DOA Seed" | "Farmer Saved Seed" | "Registered Private"
+    recommendedCropId?: string
+    followedRecommendation?: "yes" | "no"
+    reason?: string
   }): Promise<{ success: true; report: PlantingReportData }> {
     const profile = await this.getProfile()
     if (!profile.farmerId) throw new Error("The backend has not provided a farmer identifier. The report was not submitted.")
@@ -302,7 +261,7 @@ export class FarmerService {
     const areaHa = Number((reportData.areaAcres * 0.404686).toFixed(2))
     const response = await submitPlantingReportApi({
       crop_id: rawCropId,
-      season: "Maha 2025/2026",
+      season: getSriLankaSeason(reportData.plantingDate),
       planned_area_ha: areaHa,
       actual_area_ha: areaHa,
       consent_given: this.profile.pseudonymousConsent,
@@ -310,6 +269,9 @@ export class FarmerService {
       planting_date: reportData.plantingDate,
       district: profile.district,
       irrigation_type: reportData.irrigationType.toLowerCase().replace(/ /g, "_").replace("-", "_"),
+      recommended_crop_shown: reportData.recommendedCropId,
+      followed_recommendation: reportData.followedRecommendation,
+      reason: reportData.reason,
       notes: `Seed source: ${reportData.seedSource}`,
     })
     const cropName = rawCropId.replace(/_/g, " ")
@@ -340,6 +302,7 @@ export class FarmerService {
     quantityStoredKg?: number
     salePriceRsKg?: number
     saleChannel?: string
+    season?: string
   }): Promise<{ success: boolean; harvestId?: string }> {
     const rawCropId = harvestData.cropId.replace(/^crop-/, "")
     try {
@@ -347,6 +310,7 @@ export class FarmerService {
       if (!profile.farmerId) throw new Error("Backend farmer identity is unavailable.")
       const res = await submitHarvestReportApi({
         crop_id: rawCropId,
+        season: harvestData.season || getSriLankaSeason(),
         area_harvested_ha: harvestData.areaHarvestedHa,
         harvest_quantity_kg: harvestData.harvestQuantityKg,
         loss_kg: harvestData.lossKg || 0,

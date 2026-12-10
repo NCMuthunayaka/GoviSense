@@ -14,7 +14,7 @@ import hmac
 import re
 import uuid
 from datetime import datetime, timezone, date
-from typing import Optional, List, Dict, Any, Union
+from typing import Optional, List, Dict, Any, Union, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse
@@ -49,6 +49,7 @@ from govisense.db.models import (
 )
 from govisense.feedback.planting_reports import PlantingReportStore
 from govisense.provenance import compute_data_version, compute_model_version, get_git_commit
+from govisense.data.crop_requirements import get_crop_requirements
 
 logger = logging.getLogger("govisense.api.feedback")
 router = APIRouter(prefix="", tags=["Feedback Loop"])
@@ -85,7 +86,7 @@ class PlantingReportPayload(BaseModel):
     consent_given: bool
     pseudonymous_id: str
     recommended_crop_shown: Optional[str] = None
-    followed_recommendation: Optional[str] = None
+    followed_recommendation: Optional[Literal["yes", "no"]] = None
     reason: Optional[str] = None
     expected_price_rs_kg: Optional[float] = None
     notes: Optional[str] = None
@@ -171,10 +172,11 @@ def submit_planting_report(
             )
 
         # 3. Validate crop and season
-        if req.crop_id not in settings.crops:
+        catalog_crop_ids = set(get_crop_requirements())
+        if req.crop_id not in catalog_crop_ids and req.crop_id not in settings.crops:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"Unsupported crop: '{req.crop_id}'. Allowed: {list(settings.crops.keys())}.",
+                detail=f"Unsupported crop: '{req.crop_id}'.",
             )
 
         planned_ha = req.planned_area_ha
@@ -216,6 +218,9 @@ def submit_planting_report(
             return resp_err
 
         flags: List[str] = []
+        adherence = getattr(req, "followed_recommendation", None)
+        if adherence == "no":
+            flags.append("FLAG_RECOMMENDATION_REJECTED")
         if planned_ha > 20.0 or actual_ha > 20.0:
             flags.append("FLAG_LARGE_HOLDING")
 
@@ -307,40 +312,17 @@ def submit_planting_report(
         retrigger_res = report_store.retrigger_crop(
             crop_id=req.crop_id,
             season=req.season,
+            target_month=(eh_date.month if eh_date else ((p_date or now.date()).month - 1 +
+                int((get_crop_requirements().get(req.crop_id) or get_crop_requirements().get("chilli_green")).duration_months)) % 12 + 1),
         )
 
-        # Persist the snapshot from retrigger
-        try:
-            ensure_pipeline_run(
-                db,
-                run_id=new_run_id,
-                trigger_type="retrigger_feedback",
-                assumptions={"crop_id": cid, "season": req.season, "report_id": report_id},
-            )
-            dist_id = resolve_district_id(db, district)
-            p_mod = ensure_forecast_model(db, "SARIMAX-LightGBM-ensemble", model_kind="price")
-            s_mod = ensure_forecast_model(db, "A1-Baseline-Lagged-SMA", model_kind="baseline", is_baseline=True)
-            snap = ForecastSnapshotModel(
-                run_id=new_run_id,
-                crop_id=cid,
-                district_id=dist_id,
-                forecast_for_month=now.date().replace(day=1),
-                horizon_months=3,
-                price_p50=exp_price or 150.0,
-                retail_price_rs_kg=round((exp_price or 150.0) * 1.25, 2),
-                supply_mid_mt=float(retrigger_res.total_reported_ha * 15.0 * 0.85),
-                demand_mt=float(retrigger_res.previous_target_ha * 15.0 * 0.85),
-                spi_ratio_mid=float(max(0.4, 1.0 + retrigger_res.new_spi)),
-                price_model_used=p_mod,
-                supply_model_used=s_mod,
-                confidence_score=65.0,
-                data_quality=normalize_data_quality("verified"),
-            )
-            db.add(snap)
-            db.commit()
-        except Exception as e:
-            db.rollback()
-            logger.warning("Failed to save retrigger snapshot: %s", e)
+        # This is a reported-acreage recalculation, not a trained-model forecast.
+        # Record provenance without manufacturing a price snapshot.
+        ensure_pipeline_run(db, run_id=new_run_id, trigger_type="retrigger_feedback",
+            assumptions={"crop_id": cid, "season": req.season, "report_id": report_id,
+                         "method": "reported_area_accounting", "models_retrained": False,
+                         "price_forecast_available": False, "data_quality": "estimated"})
+        db.commit()
 
         saved_report = db.query(PlantingReportModel).filter_by(report_id=report_id).one()
         receipt = planting_receipt(saved_report)
@@ -645,7 +627,7 @@ def retrigger_pipeline(
 ):
     """
     Re-trigger SPI and Target Area Calculator (A_rec) using actual reported planting extent.
-    Refits A1, A2 and A3 inputs, creates a new run_id and snapshot, and returns retrained: true.
+    Records an estimated acreage recalculation; does not retrain models or invent prices.
     """
     owns_session = not isinstance(db, Session)
     if owns_session:
@@ -662,7 +644,7 @@ def retrigger_pipeline(
         result = report_store.retrigger_crop(
             crop_id=req.crop_id,
             season=req.season,
-            target_month=req.target_month or 4,
+            target_month=req.target_month or datetime.now(timezone.utc).month,
             suitable_land_ha=req.suitable_land_ha,
         )
 
@@ -671,12 +653,13 @@ def retrigger_pipeline(
         g_commit = get_git_commit()
         new_run_id = f"RUN-RETRIGGER-{uuid.uuid4().hex[:8].upper()}"
 
-        # Refit A1, A2, and A3 inputs with reported acreage
-        eff_supply = float(round(result.total_reported_ha * 15.0 * 0.85, 1))
-        eff_demand = float(round(result.previous_target_ha * 15.0 * 0.85, 1))
-        spi_ratio = float(round(max(0.4, 1.0 + result.new_spi), 3))
-        base_price = 150.0 if req.crop_id == "big_onion" else 300.0
-        updated_price = round(base_price * (1.0 - 0.20 * result.new_spi), 1)
+        crop_req = get_crop_requirements().get(req.crop_id) or get_crop_requirements().get("chilli_green" if req.crop_id == "chilli" else req.crop_id)
+        if crop_req is None:
+            raise HTTPException(status_code=422, detail="Unsupported crop")
+        eff_supply = result.total_reported_ha * crop_req.yield_mid_mt_ha * (1-crop_req.loss_pct) / 4.0
+        from govisense.models.demand_estimator import DemandEstimator
+        eff_demand = DemandEstimator().estimate(req.crop_id, req.target_month or datetime.now(timezone.utc).month).demand_mt
+        spi_ratio = eff_supply / eff_demand if eff_demand > 0 else None
 
         try:
             cid = ensure_crop_exists(db, req.crop_id)
@@ -693,27 +676,10 @@ def retrigger_pipeline(
                     "season": req.season,
                     "total_reported_ha": result.total_reported_ha,
                     "recalculated_spi": result.new_spi,
+                    "method": "reported_area_accounting",
+                    "models_retrained": False,
                 },
             )
-            p_mod = ensure_forecast_model(db, "SARIMAX-LightGBM-ensemble", model_kind="price")
-            s_mod = ensure_forecast_model(db, "A1-Baseline-Lagged-SMA", model_kind="baseline", is_baseline=True)
-            snap = ForecastSnapshotModel(
-                run_id=new_run_id,
-                crop_id=cid,
-                district_id=dist_id,
-                forecast_for_month=datetime.now(timezone.utc).date().replace(day=1),
-                horizon_months=3,
-                price_p50=updated_price,
-                retail_price_rs_kg=compute_modeled_retail_price(updated_price, crop=req.crop_id),
-                supply_mid_mt=eff_supply,
-                demand_mt=eff_demand,
-                spi_ratio_mid=spi_ratio,
-                price_model_used=p_mod,
-                supply_model_used=s_mod,
-                confidence_score=75.0,
-                data_quality=normalize_data_quality("verified"),
-            )
-            db.add(snap)
             db.commit()
         except Exception as e:
             db.rollback()
@@ -722,7 +688,10 @@ def retrigger_pipeline(
         from dataclasses import asdict
         res_dict = asdict(result)
         return {
-            "retrained": True,
+            "retrained": False,
+            "recalculated": True,
+            "data_quality": "estimated",
+            "forecast_snapshot_created": False,
             "run_id": new_run_id,
             "crop_id": req.crop_id,
             "season": req.season,
@@ -737,7 +706,7 @@ def retrigger_pipeline(
                 "projected_demand_mt": eff_demand,
                 "spi_ratio": spi_ratio,
                 "spi_label": result.new_spi_label,
-                "refit_price_p50": updated_price,
+                "refit_price_p50": None,
             },
         }
     finally:
@@ -796,6 +765,9 @@ def list_ground_reports(
             "id": r.report_id,
             "crop": crop_name,
             "crop_id": r.crop_id,
+            "recommended_crop": r.recommended_crop_shown,
+            "followed_recommendation": r.followed_recommendation,
+            "reason": r.reason,
             "areaAcres": acres,
             "areaHa": ha,
             "date": str(r.planting_date) if r.planting_date else str(r.submitted_at)[:10],

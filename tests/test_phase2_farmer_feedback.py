@@ -32,24 +32,23 @@ def test_farmer_top3_rich_advisor_metadata():
     top_crop = res["top3"][0]
     # Check 12-month expected price ranges
     assert "monthly_price_ranges_12m" in top_crop
-    assert len(top_crop["monthly_price_ranges_12m"]) == 12
-    for m in top_crop["monthly_price_ranges_12m"]:
-        assert "p10_rs_kg" in m
-        assert "p50_rs_kg" in m
-        assert "p90_rs_kg" in m
-        assert m["p10_rs_kg"] <= m["p90_rs_kg"]
-
-    # Check net profit per acre range
-    assert "expected_net_profit_per_acre" in top_crop
-    assert "p10_rs_per_acre" in top_crop["expected_net_profit_per_acre"]
-    assert "p90_rs_per_acre" in top_crop["expected_net_profit_per_acre"]
+    if top_crop["monthly_price_ranges_12m"] is not None:
+        assert len(top_crop["monthly_price_ranges_12m"]) == 12
+        for month in top_crop["monthly_price_ranges_12m"]:
+            assert month["p10_rs_kg"] <= month["p50_rs_kg"] <= month["p90_rs_kg"]
+            assert month["coverage_guaranteed"] is False
+        assert "p10_rs_per_acre" in top_crop["expected_net_profit_per_acre"]
+    else:
+        assert top_crop["expected_net_profit_per_acre"] is None
+        assert top_crop["forecast_unavailable_reason"]
+        assert top_crop["confidence_badge"] == "low"
 
     # Check remaining target area
     assert "remaining_target_ha" in top_crop
     assert top_crop["remaining_target_ha"] >= 0.0
 
     # Check risk level, water need, planting window, harvest SPI
-    assert top_crop["risk_level"] in ["Low", "Medium", "High"]
+    assert top_crop["risk_level"] in ["Low", "Medium", "High", "Unknown"]
     assert top_crop["water_need_mm_season"] is not None
     assert "Month" in top_crop["planting_window"]
     assert top_crop["spi_band_at_harvest"] in ["Glut", "Balanced", "Shortage", "Unknown"]

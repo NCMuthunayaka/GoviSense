@@ -27,19 +27,109 @@ after(() => {
   delete globalThis.localStorage
   delete globalThis.sessionStorage
 })
+
 globalThis.window = { location: { origin: "https://dashboard.example.test" } }
 globalThis.localStorage = {
   getItem: (key) => (key === "govisense_auth_token" ? "fixture-token" : null),
 }
 globalThis.sessionStorage = { getItem: () => null }
 const api = await import(moduleUrl.href)
+const seasonSource = readFileSync(new URL("../src/utils/sriLankaSeason.ts", import.meta.url), "utf8")
+const seasonCompiled = ts.transpileModule(seasonSource, {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+}).outputText
+const seasonModuleUrl = `data:text/javascript;base64,${Buffer.from(seasonCompiled).toString("base64")}`
+const seasonApi = await import(seasonModuleUrl)
 const serviceUrl = new URL(`../node_modules/.farmer-service-test-${randomUUID()}.mjs`, import.meta.url)
 const serviceSource = ts.transpileModule(readFileSync(new URL("../src/services/farmerService.ts", import.meta.url), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-}).outputText.replace('from "../api"', `from "${moduleUrl.href}"`)
+}).outputText
+  .replace('from "../api"', `from "${moduleUrl.href}"`)
+  .replace('from "../utils/sriLankaSeason"', `from "${seasonModuleUrl}"`)
 writeFileSync(serviceUrl, serviceSource)
 after(() => unlinkSync(fileURLToPath(serviceUrl)))
 const { FarmerService } = await import(serviceUrl.href)
+
+test("planting season follows the supplied Sri Lankan planting date", () => {
+  assert.equal(seasonApi.getSriLankaSeason("2026-02-01"), "Maha 2025/2026")
+  assert.equal(seasonApi.getSriLankaSeason("2026-03-01"), "Yala 2026")
+  assert.equal(seasonApi.getSriLankaSeason("2026-09-01"), "Maha 2026/2027")
+  assert.throws(() => seasonApi.getSriLankaSeason("2026-02-30"), /invalid/i)
+})
+
+test("support contact is read from the backend status endpoint", async () => {
+  globalThis.fetch = async (input) => {
+    assert.equal(new URL(input).pathname, "/api/app/status")
+    return Response.json({ support: { phone: "+94 11 123 4567", email: "help@example.test", hours: "Weekdays" } })
+  }
+  assert.deepEqual(await api.fetchSupportContact(), {
+    phone: "+94 11 123 4567",
+    email: "help@example.test",
+    hours: "Weekdays",
+  })
+})
+
+test("planting report crop options come from the backend catalog", async () => {
+  const crops = [{
+    crop_id: "tomato",
+    crop_name: "Tomato",
+    crop_name_si: "තක්කාලි",
+    crop_name_ta: "தக்காளி",
+    planting_months: [3, 4, 5],
+    duration_months: 4,
+  }]
+  globalThis.fetch = async (input) => {
+    assert.equal(new URL(input).pathname, "/api/farmer/crops")
+    return Response.json({ crops, data_available: true, is_demo: false })
+  }
+  assert.deepEqual(await api.fetchFarmerCropCatalog(), crops)
+
+  globalThis.fetch = async () => Response.json({ crops: "invalid" })
+  await assert.rejects(() => api.fetchFarmerCropCatalog(), /Invalid farmer crop catalog/)
+})
+
+test("farmer inquiries use the backend alert route and require a confirmed response", async () => {
+  globalThis.fetch = async (input, options) => {
+    assert.equal(new URL(input).pathname, "/api/alerts/alert-1/ask")
+    assert.equal(options.method, "POST")
+    assert.deepEqual(JSON.parse(options.body), { question: "Can I store this crop?", farmer_id: "farmer-1" })
+    return Response.json({ status: "SUBMITTED", alert_id: "alert-1" })
+  }
+  await api.askOfficerInquiryApi("alert-1", "Can I store this crop?", "farmer-1")
+
+  globalThis.fetch = async () => Response.json({ status: "ERROR", alert_id: "alert-1" })
+  await assert.rejects(() => api.askOfficerInquiryApi("alert-1", "Question", "farmer-1"), /could not be confirmed/)
+})
+
+test("farmer alerts read the backend alert collection without inventing contact details", async () => {
+  const service = new FarmerService()
+  globalThis.fetch = async (input) => {
+    assert.equal(new URL(input).pathname, "/api/alerts")
+    return Response.json({
+      alerts: [{ alert_id: "alert-1", type: "GLUT_WARNING", message: "Supply is high", severity: "warning" }],
+    })
+  }
+  const alerts = await service.getAlerts()
+  assert.equal(alerts.length, 1)
+  assert.equal(alerts[0].id, "alert-1")
+  assert.equal(alerts[0].officerContact, undefined)
+
+  globalThis.fetch = async () => Response.json({ alerts: [] })
+  assert.deepEqual(await service.getAlerts(), [])
+})
+
+test("farmer service submits alert inquiries only with backend identity", async () => {
+  const service = new FarmerService()
+  const paths = []
+  globalThis.fetch = async (input) => {
+    const url = new URL(input)
+    paths.push(url.pathname)
+    if (url.pathname === "/api/auth/me") return Response.json({ role: "farmer", pseudonymous_id: "server-farmer" })
+    return Response.json({ status: "SUBMITTED", alert_id: "alert-1" })
+  }
+  await service.askOfficerInquiry("alert-1", "What should I do?")
+  assert.deepEqual(paths, ["/api/auth/me", "/api/alerts/alert-1/ask"])
+})
 
 test("dashboard queries use the same origin, stored token, and actual filters", async () => {
   const calls = []
@@ -170,7 +260,7 @@ for (const badReceipt of [
 }
 
 test("mutations never convert HTTP or network failures into offline acceptance", async () => {
-  for (const call of [() => api.logDecisionActionApi(decisionPayload), () => api.submitPlantingReportApi(plantingPayload), () => api.submitHarvestReportApi({ crop_id: "big_onion", pseudonymous_id: "backend-farmer", area_harvested_ha: 1, harvest_quantity_kg: 10 })]) {
+  for (const call of [() => api.logDecisionActionApi(decisionPayload), () => api.submitPlantingReportApi(plantingPayload), () => api.submitHarvestReportApi({ crop_id: "big_onion", season: "Yala 2026", pseudonymous_id: "backend-farmer", area_harvested_ha: 1, harvest_quantity_kg: 10 })]) {
     globalThis.fetch = async () => new Response("unavailable", { status: 503 })
     await assert.rejects(call, /HTTP 503/)
     globalThis.fetch = async () => { throw new TypeError("offline") }
@@ -209,6 +299,7 @@ test("planting reports use only the returned report ID and checksum", async () =
   const result = await service.submitPlantingReport(plantingInput)
   assert.equal(writes[0].pseudonymous_id, "server-farmer")
   assert.equal(writes[0].consent_given, true)
+  assert.equal(writes[0].season, "Yala 2026")
   assert.equal(result.report.id, "server-report")
   assert.equal(result.report.receiptHash, "b".repeat(64))
   assert.equal(result.report.status, "verified")

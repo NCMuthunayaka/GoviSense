@@ -872,6 +872,12 @@
   color: #745000;
 }
 
+.officer-app .spi-month--unknown {
+  background: var(--neutral-100, #f3f4f6);
+  border-color: var(--neutral-300, #d1d5db);
+  color: var(--neutral-600, #4b5563);
+}
+
 .officer-app .spi-month--active {
   border-color: currentColor;
   box-shadow: 0 0 0 2px white, 0 0 0 4px rgba(47, 111, 222, 0.18);

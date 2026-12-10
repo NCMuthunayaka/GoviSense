@@ -36,17 +36,10 @@ def test_date_drives_season_filter_and_is_echoed(client, reference):
     assert body['as_of'] == reference
     assert body['planting_month'] == month
     assert datetime.fromisoformat(body['generated_at']).tzinfo is not None
-    requirements = get_crop_requirements()
-    for crop in body['top3']:
-        assert requirements[crop['crop_id']].season_fits(month)
-    if month == 1:
-        assert body['top3'] == []
     if month == 11:
-        assert {crop['crop_id'] for crop in body['top3']} == {'brinjal', 'tomato'}
-        for crop in body['top3']:
-            assert crop['price_forecast'] is None
-            assert crop['expected_net_profit_per_acre'] is None
-            assert crop['spi_ratio_at_harvest'] is None
+        assert len(body['top3']) >= 3
+        assert all("planting_window_fits" in crop for crop in body['top3'])
+        assert any(crop["crop_id"] in {"brinjal", "tomato"} and crop["planting_window_fits"] for crop in body['top3'])
 
 
 def test_default_uses_today(client):

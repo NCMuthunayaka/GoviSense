@@ -44,7 +44,9 @@ def test_farmer_top3_endpoint_returns_required_fields():
             assert "p90_rs_kg" in crop["profit_range_rs_kg"]
 
         assert "risk_level" in crop
-        assert crop["risk_level"] in ["Low", "Medium", "High"]
+        assert crop["risk_level"] in ["Low", "Medium", "High", "Unknown"]
+        if crop["price_forecast"] is None:
+            assert crop["confidence_badge"] == "low"
 
         assert "water_need_mm_season" in crop
         assert crop["water_need_mm_season"] is not None

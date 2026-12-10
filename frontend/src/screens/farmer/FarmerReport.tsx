@@ -1,8 +1,11 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { Send, ChevronRight, ChevronLeft, Sprout, ShieldCheck, CheckCircle2, Droplets } from "lucide-react"
 import type { CropItem, Language } from "../../types/farmer"
 import { getTranslations } from "../../i18n"
 import { farmerService } from "../../services/farmerService"
+import { localDateInputValue } from "../../utils/sriLankaSeason"
+import { fetchFarmerCropCatalog, type FarmerCropCatalogEntry } from "../../api"
+import { MONTHS } from "../../types"
 
 interface FarmerReportProps {
   crops: CropItem[]
@@ -26,19 +29,60 @@ export function FarmerReport({
     preselectedCrop?.id || crops[0]?.id || "",
   )
   const [areaAcres, setAreaAcres] = useState(1.5)
-  const [plantingDate, setPlantingDate] = useState("2026-10-25")
+  const [plantingDate, setPlantingDate] = useState(() => localDateInputValue())
   const [irrigationType, setIrrigationType] = useState<
     "Rainfed" | "Minor Tank" | "Major Irrigation" | "Agro-well"
   >("Minor Tank")
   const [seedSource, setSeedSource] = useState<
     "Certified DOA Seed" | "Farmer Saved Seed" | "Registered Private"
   >("Certified DOA Seed")
+  const [reason, setReason] = useState("")
+  const [adherence, setAdherence] = useState<"yes" | "no">("yes")
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [submissionError, setSubmissionError] = useState<string | null>(null)
+  const [cropCatalog, setCropCatalog] = useState<FarmerCropCatalogEntry[]>([])
+  const [catalogLoading, setCatalogLoading] = useState(true)
+  const [catalogError, setCatalogError] = useState<string | null>(null)
 
-  const activeCrop = crops.find((c) => c.id === selectedCropId) || crops[0]
+  useEffect(() => {
+    let active = true
+    fetchFarmerCropCatalog()
+      .then((catalog) => {
+        if (!active) return
+        setCropCatalog(catalog)
+        setSelectedCropId((current) =>
+          catalog.some((crop) => crop.crop_id === current)
+            ? current
+            : preselectedCrop?.id && catalog.some((crop) => crop.crop_id === preselectedCrop.id)
+              ? preselectedCrop.id
+              : catalog[0]?.crop_id || "",
+        )
+      })
+      .catch((error) => {
+        if (!active) return
+        console.error("Could not load crop catalog", error)
+        setCatalogError(error instanceof Error ? error.message : t.report.catalogUnavailable)
+      })
+      .finally(() => {
+        if (active) setCatalogLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [preselectedCrop?.id, t.report.catalogUnavailable])
+
+  const selectedCatalogCrop = cropCatalog.find((crop) => crop.crop_id === selectedCropId)
+  const activeCrop = crops.find((crop) => crop.id === selectedCropId)
+  const activeCropName = activeCrop?.name[language] ||
+    (selectedCatalogCrop && (language === "si" ? selectedCatalogCrop.crop_name_si
+      : language === "ta" ? selectedCatalogCrop.crop_name_ta : selectedCatalogCrop.crop_name)) ||
+    t.report.estimateUnavailable
 
   const handleNext = () => {
+    if (step === 1 && !selectedCatalogCrop) {
+      setSubmissionError(t.report.catalogUnavailable)
+      return
+    }
     if (step < 3) {
       setStep(step + 1)
     } else {
@@ -56,6 +100,9 @@ export function FarmerReport({
         plantingDate,
         irrigationType,
         seedSource,
+        recommendedCropId: crops[0]?.id,
+        followedRecommendation: adherence,
+        reason: reason.trim() || undefined,
       })
       if (res.success) {
         onSuccess(res.report.id)
@@ -110,12 +157,24 @@ export function FarmerReport({
             </label>
 
             <div className="space-y-2.5">
-              {crops.map((c) => {
-                const isSelected = selectedCropId === c.id
+              {catalogLoading && <p className="text-sm text-stone-500">{t.report.catalogLoading}</p>}
+              {catalogError && <p role="alert" className="text-sm text-red-700">{t.report.catalogUnavailable}</p>}
+              {!catalogLoading && !catalogError && cropCatalog.map((choice) => {
+                const recommended = crops.find((crop) => crop.id === choice.crop_id)
+                const name = {
+                  en: choice.crop_name,
+                  si: choice.crop_name_si || choice.crop_name,
+                  ta: choice.crop_name_ta || choice.crop_name,
+                }
+                const plantingMonths = choice.planting_months.map((month) => MONTHS[month - 1]).join(", ")
+                const isSelected = selectedCropId === choice.crop_id
                 return (
                   <div
-                    key={c.id}
-                    onClick={() => setSelectedCropId(c.id)}
+                    key={choice.crop_id}
+                    onClick={() => {
+                      setSelectedCropId(choice.crop_id)
+                      setAdherence(crops.some((crop) => crop.id === choice.crop_id) ? "yes" : "no")
+                    }}
                     className={`flex items-center gap-3 rounded-2xl border-2 p-3.5 cursor-pointer transition ${
                       isSelected
                         ? "border-emerald-600 bg-emerald-50/70 shadow-sm"
@@ -123,14 +182,14 @@ export function FarmerReport({
                     }`}
                   >
                     <img
-                      src={c.image}
-                      alt={c.name.en}
+                      src={recommended?.image || "https://images.unsplash.com/photo-1592417817098-8f3d6ef23a41?auto=format&fit=crop&w=800&q=80"}
+                      alt={name.en}
                       className="h-14 w-14 rounded-xl object-cover shrink-0"
                     />
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between">
                         <h4 className="text-sm font-bold text-stone-900 truncate">
-                          {c.name[language]}
+                          {name[language]}
                         </h4>
                         {isSelected && (
                           <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-600 text-white">
@@ -139,10 +198,10 @@ export function FarmerReport({
                         )}
                       </div>
                       <div className="font-mono text-xs font-bold text-emerald-800 mt-0.5">
-                        {c.profitRange.formatted[language]}
+                        {recommended?.profitRange.formatted[language] || t.report.estimateUnavailable}
                       </div>
                       <span className="text-[10px] text-stone-500 font-medium">
-                        Sowing: {c.plantWindow[language]}
+                        {t.report.plantingMonths}: {recommended?.plantWindow[language] || plantingMonths || t.report.plantingCalendarUnavailable}
                       </span>
                     </div>
                   </div>
@@ -301,6 +360,37 @@ export function FarmerReport({
               </div>
             </div>
 
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-stone-700 uppercase tracking-wide">
+                Did you follow the crop recommendation?
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                {([
+                  ["yes", "Yes"],
+                  ["no", "No"],
+                ] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setAdherence(value)}
+                    className={`rounded-xl border-2 py-2 text-xs font-bold ${
+                      adherence === value
+                        ? "border-emerald-600 bg-emerald-50 text-emerald-900"
+                        : "border-stone-200 bg-white text-stone-700"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <textarea
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Reason for choosing this crop (optional)"
+                className="w-full min-h-20 rounded-2xl border border-stone-300 bg-white px-4 py-3 text-xs text-stone-900"
+              />
+            </div>
+
             {/* Confirmation Summary Card */}
             <div className="rounded-2xl bg-stone-100/80 p-4 border border-stone-200/80 space-y-2 text-xs">
               <span className="font-bold text-stone-700 block uppercase tracking-wider text-[10px]">
@@ -308,7 +398,7 @@ export function FarmerReport({
               </span>
               <div className="flex justify-between">
                 <span className="text-stone-500">Crop:</span>
-                <span className="font-bold text-stone-900">{activeCrop.name[language]}</span>
+                <span className="font-bold text-stone-900">{activeCropName}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-stone-500">Area:</span>
@@ -354,7 +444,7 @@ export function FarmerReport({
 
         <button
           onClick={handleNext}
-          disabled={isSubmitting}
+          disabled={isSubmitting || (step === 1 && (catalogLoading || !selectedCatalogCrop))}
           type="button"
           className="flex-1 flex items-center justify-center gap-2 rounded-2xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 active:scale-[0.98] py-3.5 text-xs font-bold text-white shadow-lg shadow-emerald-700/20 transition"
         >

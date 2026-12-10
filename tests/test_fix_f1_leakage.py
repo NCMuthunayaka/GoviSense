@@ -50,7 +50,7 @@ def test_leakage_weather_and_actuals():
     
     # Price model
     a2 = PriceForecaster(crop="big_onion")
-    a2.train_and_select(train_slice, train_slice.tail(6))
+    a2.train_and_select(train_slice.iloc[:-6], train_slice.tail(6))
     pred_base = a2.forecast_step(target_row_base, horizon=1)
     pred_mutated = a2.forecast_step(target_row_mutated, horizon=1)
     

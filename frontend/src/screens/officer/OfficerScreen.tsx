@@ -158,11 +158,11 @@ export function OfficerScreen({
       }
       const receipt = await logDecisionActionApi({
         crop_id: cropApiKey,
-        season: "Maha 2025/2026",
+        season: details.season,
         officer_id: identity.officerId,
         action_type: value.toUpperCase().replace(/\s+/g, "_"),
-        quantity: 1200,
-        unit: "MT",
+        quantity: details.quantity,
+        unit: details.unit,
         rationale: details?.impactEstimate || details?.notes || `Policy directive: ${value}`,
         assumptions: { district: selectedDistrict, notes: details?.notes },
         notes: details?.notes,
