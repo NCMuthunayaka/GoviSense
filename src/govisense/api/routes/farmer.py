@@ -9,8 +9,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime, timezone
-from typing import Optional, List, Dict, Any
-import numpy as np
+from typing import Optional, Dict, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -30,8 +29,6 @@ from govisense.db.models import (
     FarmerProfileModel,
     PlantingReportModel,
     HarvestReportModel,
-    PipelineRunModel,
-    ForecastSnapshotModel,
 )
 from govisense.feedback.planting_reports import PlantingReportStore
 from govisense.models.suitability_scorer import SuitabilityScorer
@@ -135,7 +132,10 @@ def farmer_top3_recommendations(
     eff_district = district if isinstance(district, str) else "Anuradhapura"
     eff_irrigation = irrigation_type if isinstance(irrigation_type, str) else "irrigated"
     eff_season = season if isinstance(season, str) else "Maha 2025/2026"
-    eff_farmer_id = farmer_id if isinstance(farmer_id, str) else (current_user.get("pseudonymous_id") if isinstance(current_user, dict) else "LK-AP-DEFAULT")
+    user_pid = getattr(current_user, "pseudonymous_id", None) or (
+        current_user.get("pseudonymous_id") if isinstance(current_user, dict) else None
+    )
+    eff_farmer_id = farmer_id if isinstance(farmer_id, str) else (user_pid or "LK-AP-DEFAULT")
     eff_land = land_ha if isinstance(land_ha, (int, float)) else (land_area_ha if isinstance(land_area_ha, (int, float)) else 1.0)
     eff_rainfed = is_rainfed if isinstance(is_rainfed, bool) else (eff_irrigation.lower() == "rainfed")
 
@@ -170,8 +170,15 @@ def farmer_top3_recommendations(
             "run_id": run_id,
             "data_version": d_ver,
             "model_version": m_ver,
+            "model_cutoff": None,
+            "data_age_days": None,
             "data_quality": prov_meta["data_quality"],
             "is_demo": prov_meta["is_demo"],
+            "data_available": True,
+            "source_type": "empirical_recommendation",
+            "licence": "Open Government Data Licence - Sri Lanka (DOA / CBSL / HARTI)",
+            "spi_formula": "SPI = (Forecast Supply + Imports) / Projected Demand",
+            "demand_basis": "District hub share of national per-capita monthly demand",
             "db_fallback": prov_meta["db_fallback"],
             "served_model": "SuitabilityScorer-v1.4",
             "assumptions_ref": "docs/assumptions.md",
@@ -330,7 +337,10 @@ def farmer_top3_recommendations(
             "growing_duration_days": (req.duration_months * 30) if req else 90,
             "cost_per_ha_rs": cost_ha,
             "estimated_cost_per_acre_rs": cost_acre,
-            "source_note": req.source_note if req else None,
+            "source_note": req.source_note if req else "Department of Agriculture / CBSL / HARTI",
+            "licence": "Open Government Data Licence - Sri Lanka (DOA / CBSL / HARTI)",
+            "spi_formula": "SPI = (Forecast Supply + Imports) / Projected Demand",
+            "demand_basis": "District hub share of national per-capita monthly demand",
             "primary_fertilizer": "NPK + Compost",
             "allocated_ha": rec_ha,
             "allocated_area_ha": rec_ha,
@@ -353,16 +363,32 @@ def farmer_top3_recommendations(
     m_ver = compute_model_version()
     g_commit = get_git_commit()
     prov_meta = compute_dataset_provenance()
+    model_cutoff = None
+    data_age_days = None
+    try:
+        import govisense.api.main as api_main
+        cdf = getattr(api_main, "cached_df", None)
+        if cdf is not None and "date" in cdf.columns and len(cdf) > 0:
+            max_dt = cdf["date"].max()
+            model_cutoff = str(max_dt)[:10]
+            data_age_days = max(0, (datetime.now() - datetime.fromisoformat(model_cutoff)).days)
+    except Exception:
+        pass
 
     return {
         **date_metadata,
         "run_id": f"RUN-{g_commit[:7]}",
         "data_version": d_ver,
         "model_version": m_ver,
+        "model_cutoff": model_cutoff,
+        "data_age_days": data_age_days,
         "data_quality": prov_meta["data_quality"],
         "is_demo": prov_meta["is_demo"],
         "data_available": True,
         "source_type": "empirical_recommendation",
+        "licence": "Open Government Data Licence - Sri Lanka (DOA / CBSL / HARTI)",
+        "spi_formula": "SPI = (Forecast Supply + Imports) / Projected Demand",
+        "demand_basis": "District hub share of national per-capita monthly demand",
         "db_fallback": prov_meta["db_fallback"],
         "served_model": "SuitabilityScorer-v1.4",
         "assumptions_ref": "docs/assumptions.md",
@@ -376,40 +402,70 @@ def farmer_top3_recommendations(
 
 @router.get("/api/farmer/reports")
 def get_farmer_history(
-    farmer_id: str = Query(...),
+    farmer_id: Optional[str] = Query(None),
     db: Session = Depends(get_db),
-    current_user: Optional[Dict[str, Any]] = Depends(require_farmer),
+    current_user: Any = Depends(require_farmer),
 ):
     """
     Retrieve all planting and harvest reports submitted under a farmer's pseudonymous ID.
     Enforces privacy by disallowing names, phones, or NICs.
     """
+    eff_fid = farmer_id
+    if not eff_fid:
+        eff_fid = getattr(current_user, "pseudonymous_id", None) or (
+            current_user.get("pseudonymous_id") if isinstance(current_user, dict) else None
+        )
+    if not eff_fid:
+        raise HTTPException(status_code=400, detail="farmer_id is required")
+
     plantings = (
         db.query(PlantingReportModel)
-        .filter(PlantingReportModel.pseudonymous_id == farmer_id)
+        .filter(PlantingReportModel.pseudonymous_id == eff_fid)
         .order_by(PlantingReportModel.submitted_at.desc())
         .all()
     )
     harvests = (
         db.query(HarvestReportModel)
         .join(PlantingReportModel, HarvestReportModel.planting_report_id == PlantingReportModel.report_id)
-        .filter(PlantingReportModel.pseudonymous_id == farmer_id)
+        .filter(PlantingReportModel.pseudonymous_id == eff_fid)
         .order_by(HarvestReportModel.submitted_at.desc())
         .all()
     )
 
     return {
-        "farmer_id": farmer_id,
+        "farmer_id": eff_fid,
         "planting_reports": [p.to_dict() for p in plantings],
         "harvest_reports": [h.to_dict() for h in harvests],
     }
+
+
+@router.get("/api/farmer/profile")
+def get_farmer_profile(
+    farmer_id: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: Any = Depends(require_farmer),
+):
+    """Retrieve a farmer's persisted pseudonymous profile instead of static client defaults."""
+    eff_fid = farmer_id or getattr(current_user, "pseudonymous_id", None) or (
+        current_user.get("pseudonymous_id") if isinstance(current_user, dict) else None
+    )
+    if not eff_fid:
+        raise HTTPException(status_code=400, detail="farmer_id is required")
+    profile = (
+        db.query(FarmerProfileModel)
+        .filter(FarmerProfileModel.pseudonymous_id == eff_fid)
+        .first()
+    )
+    if profile is None:
+        raise HTTPException(status_code=404, detail="Farmer profile not found")
+    return {"status": "OK", "profile": profile.to_dict()}
 
 
 @router.post("/api/farmer/profile")
 def upsert_farmer_profile(
     payload: FarmerProfileCreateOrUpdate,
     db: Session = Depends(get_db),
-    current_user: Optional[Dict[str, Any]] = Depends(require_farmer),
+    current_user: Any = Depends(require_farmer),
 ):
     """
     Create or update a pseudonymous farmer profile.
@@ -464,8 +520,11 @@ farmer_top3 = farmer_top3_recommendations
 
 
 @router.post("/api/farmer/report")
-def submit_farmer_planting_report(payload: Dict[str, Any] = Body(...)):
+def submit_farmer_planting_report(
+    payload: Dict[str, Any] = Body(...),
+    db: Session = Depends(get_db),
+):
     """Convenience endpoint for farmers to submit seasonal planting reports."""
     from govisense.api.main import submit_planting_report
-    return submit_planting_report(payload)
+    return submit_planting_report(payload, db=db)
 

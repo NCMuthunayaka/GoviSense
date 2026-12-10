@@ -27,3 +27,13 @@ govisense_pgdata/
 
 # Local Flutter SDK path alias (Windows native asset tooling)
 .local-flutter/
+
+# Release signing credentials (never commit secrets)
+*.jks
+*.keystore
+*.p8
+*.p12
+*.mobileprovision
+**/key.properties
+**/google-services.json
+**/GoogleService-Info.plist

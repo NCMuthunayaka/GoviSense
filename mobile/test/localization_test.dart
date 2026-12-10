@@ -156,6 +156,31 @@ void main() {
     },
   );
 
+  testWidgets('sign-up requires matching password confirmation', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(localizedHarness(const AuthPage()));
+
+    await tester.ensureVisible(find.text('New to GoviSense? Sign up'));
+    await tester.tap(find.text('New to GoviSense? Sign up'));
+    await tester.pumpAndSettle();
+
+    final fields = find.byType(TextFormField);
+    expect(fields, findsNWidgets(4));
+    await tester.enterText(fields.at(0), 'Farmer Name');
+    await tester.enterText(fields.at(1), 'farmer');
+    await tester.enterText(fields.at(2), 'secure-pass-1');
+    await tester.enterText(fields.at(3), 'different-pass-2');
+
+    await tester.ensureVisible(find.text('Create account'));
+    await tester.tap(find.text('Create account'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Passwords do not match'), findsOneWidget);
+  });
+
   testWidgets(
     'receipt empty state and new officer labels react to language changes',
     (tester) async {

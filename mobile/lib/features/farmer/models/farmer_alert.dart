@@ -19,6 +19,11 @@ class FarmerAlert {
     this.officerResponse,
     this.officerName,
     this.officerPhone,
+    this.severity = 'warning',
+    this.category = 'market',
+    this.deepLink,
+    this.cropId,
+    this.district,
   });
 
   final String id;
@@ -36,6 +41,11 @@ class FarmerAlert {
   final String? officerResponse;
   final String? officerName;
   final String? officerPhone;
+  final String severity;
+  final String category;
+  final String? deepLink;
+  final String? cropId;
+  final String? district;
 
   FarmerAlert copyWith({
     bool? isRead,
@@ -59,6 +69,11 @@ class FarmerAlert {
       officerResponse: officerResponse ?? this.officerResponse,
       officerName: officerName,
       officerPhone: officerPhone,
+      severity: severity,
+      category: category,
+      deepLink: deepLink,
+      cropId: cropId,
+      district: district,
     );
   }
 

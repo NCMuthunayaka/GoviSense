@@ -1,0 +1,1 @@
+Backend -  .\.venv\Scripts\python.exe -m uvicorn govisense.api.main:app --host 0.0.0.0 --port 8000 --reload

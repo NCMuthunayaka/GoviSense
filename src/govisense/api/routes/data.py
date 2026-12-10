@@ -8,12 +8,11 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime, timezone
-from typing import Optional, List, Dict, Any
+from typing import Any
 import pandas as pd
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
-from sqlalchemy import func
 
 from govisense.api.deps import get_db
 from govisense.config import settings
@@ -30,8 +29,6 @@ from govisense.db.models import (
     HarvestReportModel,
     EvaluationResultModel,
     MonthlyDataModel,
-    ForecastSnapshotModel,
-    PipelineRunModel,
     SeasonModel,
 )
 from govisense.models.a2_price_forecast import compute_modeled_retail_price
@@ -232,12 +229,12 @@ def get_adoption_summary(
         "crop_id": eff_crop,
         "season": eff_season,
         "district": "Anuradhapura",
-        "data_available": False,
+        "data_available": True,
         "is_demo": False,
         "source_type": "adoption_telemetry",
         "data_quality": "verified",
         "counts": counts_null,
-        "message": telemetry_msg,
+        "message": f"Aggregated {len(reports)} planting report(s) and {len(harvests)} harvest report(s) for {eff_crop} ({eff_season}).",
         "acreage": {
             "target_area_ha": target_area_ha,
             "reported_planted_area_ha": round(total_reported_ha, 2),

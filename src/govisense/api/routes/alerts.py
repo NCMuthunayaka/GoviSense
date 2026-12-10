@@ -10,9 +10,9 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, Dict, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -25,13 +25,13 @@ from govisense.db.lookups import (
     resolve_district_id,
 )
 from govisense.db.models import (
-    Alert,
-    AlertInteraction,
     AlertModel,
     AlertQuestionModel,
     AlertStatusModel,
     AlertTranslationModel,
+    DeviceTokenModel,
     UserModel,
+    ensure_security_tables,
 )
 from govisense.db.session import get_db, get_session
 from govisense.i18n import get_alert_message
@@ -72,6 +72,8 @@ class OfficerNoteRequest(BaseModel):
 class CreateAlertPayload(BaseModel):
     alert_id: Optional[str] = None
     crop_id: str
+    district: str = "Anuradhapura"
+    category: str = "MARKET"  # "MARKET", "WEATHER", "GLUT_WARNING", "SHORTAGE_WARNING", "SYSTEM"
     severity: str = "warning"  # "info", "warning", "critical"
     target_role: str = "all"   # "farmer", "officer", "all"
     title_en: str
@@ -80,6 +82,27 @@ class CreateAlertPayload(BaseModel):
     message_en: str
     message_si: Optional[str] = None
     message_ta: Optional[str] = None
+    deep_link: Optional[str] = None
+
+
+class DeviceTokenRegisterPayload(BaseModel):
+    device_token: str = Field(..., min_length=6, max_length=255)
+    platform: str = Field(default="android")
+    alerts_enabled: bool = True
+    market_alerts: bool = True
+    weather_alerts: bool = True
+    officer_alerts: bool = True
+
+
+class DeviceTokenRemovePayload(BaseModel):
+    device_token: Optional[str] = None
+
+
+class NotificationPreferencesPayload(BaseModel):
+    alerts_enabled: bool = True
+    market_alerts: bool = True
+    weather_alerts: bool = True
+    officer_alerts: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -322,6 +345,9 @@ def get_alerts(
     results = []
     for a in alerts:
         d = a.to_dict(lang=eff_lang)
+        d.setdefault("id", a.alert_id)
+        d["category"] = (a.type_code or "MARKET").lower()
+        d["deep_link"] = f"/alerts?id={a.alert_id}"
         if a.message_key and not d.get("message"):
             params = a.params or {}
             d["message"] = get_alert_message(a.message_key, lang=eff_lang, **params)
@@ -461,12 +487,21 @@ def ask_officer_question(
     }
 
 
+def _extract_username(current_user: Any) -> str:
+    raw = getattr(current_user, "username", None)
+    if not raw and isinstance(current_user, dict):
+        raw = current_user.get("username") or current_user.get("sub")
+    if not raw or not isinstance(raw, str):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authenticated user identity unavailable.")
+    return raw.strip().lower()
+
+
 @router.post("/api/alerts/{alert_id}/officer-note")
 def add_officer_note(
     alert_id: str,
     req: OfficerNoteRequest,
     db: Any = Depends(get_db),
-    current_user: Dict[str, Any] = Depends(require_officer),
+    current_user: Any = Depends(require_officer),
 ):
     """
     Officer adds an advisory note or answer to a farmer inquiry on an alert.
@@ -474,13 +509,15 @@ def add_officer_note(
     """
     if not isinstance(db, Session):
         db = get_session()
-    if not isinstance(current_user, dict):
-        current_user = {"sub": "nimal@agriculture.gov.lk", "role": "officer", "officer_id": "OFF-001"}
     alert = db.query(AlertModel).filter(AlertModel.alert_id == alert_id).first()
     if not alert:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alert not found.")
 
-    officer_id = current_user.get("officer_id") or "OFF-001"
+    officer_id = (
+        getattr(current_user, "officer_id", None)
+        or (current_user.get("officer_id") if isinstance(current_user, dict) else None)
+        or "OFF-001"
+    )
     ensure_officer(db, officer_id=officer_id)
     now = datetime.now(timezone.utc)
 
@@ -526,14 +563,16 @@ def create_alert(
     Officer or Admin creates a new multilingual alert.
     Protected: requires 'officer' or 'admin' role.
     """
+    ensure_security_tables(db.get_bind())
     alert_id = payload.alert_id or f"ALT-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}"
     new_alert = _create_alert_with_translations(
         db,
         alert_id=alert_id,
         crop_id=payload.crop_id,
+        district=payload.district,
         severity=payload.severity,
         target_role=payload.target_role,
-        type_code="MARKET",
+        type_code=payload.category,
         title_en=payload.title_en,
         title_si=payload.title_si,
         title_ta=payload.title_ta,
@@ -541,13 +580,157 @@ def create_alert(
         message_si=payload.message_si,
         message_ta=payload.message_ta,
     )
+    cat_upper = (payload.category or "MARKET").upper()
+    q_tokens = db.query(DeviceTokenModel).filter(DeviceTokenModel.alerts_enabled.is_(True))
+    if "WEATHER" in cat_upper:
+        q_tokens = q_tokens.filter(DeviceTokenModel.weather_alerts.is_(True))
+    elif "SYSTEM" in cat_upper or "OFFICER" in cat_upper:
+        q_tokens = q_tokens.filter(DeviceTokenModel.officer_alerts.is_(True))
+    else:
+        q_tokens = q_tokens.filter(DeviceTokenModel.market_alerts.is_(True))
+    eligible_devices = q_tokens.count()
+
     db.commit()
+    alert_dict = new_alert.to_dict()
+    alert_dict.setdefault("id", new_alert.alert_id)
+    alert_dict["category"] = (new_alert.type_code or "MARKET").lower()
+    alert_dict["deep_link"] = payload.deep_link or f"/alerts?id={new_alert.alert_id}"
     return {
         "status": "CREATED",
-        "alert": new_alert.to_dict(),
+        "alert": alert_dict,
+        "push_targets_eligible": eligible_devices,
         "data_available": True,
         "is_demo": False,
         "source_type": "alerts_system",
+    }
+
+
+@router.post("/api/notifications/device-token")
+def register_device_token(
+    payload: DeviceTokenRegisterPayload,
+    db: Session = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
+):
+    """Register or refresh a mobile device push token and notification category preferences."""
+    ensure_security_tables(db.get_bind())
+    username = _extract_username(current_user)
+    now = datetime.now(timezone.utc)
+    existing = (
+        db.query(DeviceTokenModel)
+        .filter(DeviceTokenModel.device_token == payload.device_token.strip())
+        .first()
+    )
+    if existing:
+        existing.username = username
+        existing.platform = payload.platform.lower()
+        existing.alerts_enabled = payload.alerts_enabled
+        existing.market_alerts = payload.market_alerts
+        existing.weather_alerts = payload.weather_alerts
+        existing.officer_alerts = payload.officer_alerts
+        existing.updated_at = now
+    else:
+        db.add(
+            DeviceTokenModel(
+                username=username,
+                device_token=payload.device_token.strip(),
+                platform=payload.platform.lower(),
+                alerts_enabled=payload.alerts_enabled,
+                market_alerts=payload.market_alerts,
+                weather_alerts=payload.weather_alerts,
+                officer_alerts=payload.officer_alerts,
+                updated_at=now,
+            )
+        )
+    db.commit()
+    return {"status": "REGISTERED", "platform": payload.platform.lower(), "alerts_enabled": payload.alerts_enabled}
+
+
+@router.delete("/api/notifications/device-token")
+def remove_device_token(
+    payload: Optional[DeviceTokenRemovePayload] = Body(default=None),
+    device_token: Optional[str] = Query(None),
+    db: Session = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
+):
+    """Unregister push token(s) on logout or opt-out."""
+    ensure_security_tables(db.get_bind())
+    username = _extract_username(current_user)
+    target_token = (payload.device_token if payload else None) or device_token
+    q = db.query(DeviceTokenModel).filter(DeviceTokenModel.username == username)
+    if target_token:
+        q = q.filter(DeviceTokenModel.device_token == target_token.strip())
+    removed = q.delete(synchronize_session=False)
+    db.commit()
+    return {"status": "REMOVED", "removed_count": removed}
+
+
+@router.get("/api/notifications/preferences")
+def get_notification_preferences(
+    db: Session = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
+):
+    """Get push/in-app notification preferences for the authenticated user."""
+    ensure_security_tables(db.get_bind())
+    username = _extract_username(current_user)
+    row = (
+        db.query(DeviceTokenModel)
+        .filter(DeviceTokenModel.username == username)
+        .order_by(DeviceTokenModel.updated_at.desc())
+        .first()
+    )
+    if not row:
+        return {
+            "alerts_enabled": True,
+            "market_alerts": True,
+            "weather_alerts": True,
+            "officer_alerts": True,
+        }
+    return {
+        "alerts_enabled": bool(row.alerts_enabled),
+        "market_alerts": bool(row.market_alerts),
+        "weather_alerts": bool(row.weather_alerts),
+        "officer_alerts": bool(row.officer_alerts),
+    }
+
+
+@router.put("/api/notifications/preferences")
+def update_notification_preferences(
+    payload: NotificationPreferencesPayload,
+    db: Session = Depends(get_db),
+    current_user: Any = Depends(get_current_user),
+):
+    """Update notification opt-in/opt-out preferences across registered devices."""
+    ensure_security_tables(db.get_bind())
+    username = _extract_username(current_user)
+    now = datetime.now(timezone.utc)
+    rows = db.query(DeviceTokenModel).filter(DeviceTokenModel.username == username).all()
+    if not rows:
+        db.add(
+            DeviceTokenModel(
+                username=username,
+                device_token=f"pref-only:{username}",
+                platform="mobile",
+                alerts_enabled=payload.alerts_enabled,
+                market_alerts=payload.market_alerts,
+                weather_alerts=payload.weather_alerts,
+                officer_alerts=payload.officer_alerts,
+                updated_at=now,
+            )
+        )
+    else:
+        for row in rows:
+            row.alerts_enabled = payload.alerts_enabled
+            row.market_alerts = payload.market_alerts
+            row.weather_alerts = payload.weather_alerts
+            row.officer_alerts = payload.officer_alerts
+            row.updated_at = now
+    db.commit()
+    return {
+        "status": "UPDATED",
+        "alerts_enabled": payload.alerts_enabled,
+        "market_alerts": payload.market_alerts,
+        "weather_alerts": payload.weather_alerts,
+        "officer_alerts": payload.officer_alerts,
     }
 
 

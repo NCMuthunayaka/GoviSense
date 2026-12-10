@@ -1094,4 +1094,66 @@ JOIN (VALUES
 INSERT INTO officer_designations (name) VALUES
     ('Crop Forecaster'), ('Agricultural Extension Officer'), ('Agrarian Services Officer');
 
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+    jti        VARCHAR(64) PRIMARY KEY,
+    token_type VARCHAR(24) NOT NULL DEFAULT 'refresh',
+    username   VARCHAR(128),
+    revoked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS user_security_state (
+    username                VARCHAR(128) PRIMARY KEY,
+    email_verified          BOOLEAN NOT NULL DEFAULT FALSE,
+    phone_verified          BOOLEAN NOT NULL DEFAULT FALSE,
+    verification_code_hash  VARCHAR(128),
+    verification_channel    VARCHAR(16),
+    verification_expires_at TIMESTAMPTZ,
+    reset_token_jti         VARCHAR(64),
+    reset_expires_at        TIMESTAMPTZ,
+    terms_accepted          BOOLEAN NOT NULL DEFAULT FALSE,
+    terms_accepted_at       TIMESTAMPTZ,
+    privacy_accepted        BOOLEAN NOT NULL DEFAULT FALSE,
+    privacy_accepted_at     TIMESTAMPTZ,
+    consent_withdrawn       BOOLEAN NOT NULL DEFAULT FALSE,
+    consent_withdrawn_at    TIMESTAMPTZ,
+    officer_verified        BOOLEAN NOT NULL DEFAULT FALSE,
+    failed_attempts         INTEGER NOT NULL DEFAULT 0,
+    locked_until            TIMESTAMPTZ,
+    updated_at              TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS device_tokens (
+    id             VARCHAR(36) PRIMARY KEY,
+    username       VARCHAR(128) NOT NULL,
+    device_token   VARCHAR(255) NOT NULL UNIQUE,
+    platform       VARCHAR(24) NOT NULL DEFAULT 'android',
+    alerts_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    market_alerts  BOOLEAN NOT NULL DEFAULT TRUE,
+    weather_alerts BOOLEAN NOT NULL DEFAULT TRUE,
+    officer_alerts BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS monitoring_events (
+    id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    event_type VARCHAR(48) NOT NULL,
+    severity   VARCHAR(16) NOT NULL DEFAULT 'info',
+    source     VARCHAR(48) NOT NULL DEFAULT 'mobile',
+    message    TEXT NOT NULL,
+    details    JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS user_surveys (
+    id          BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    username    VARCHAR(128),
+    role_code   VARCHAR(20),
+    rating      SMALLINT NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    category    VARCHAR(48) NOT NULL DEFAULT 'general',
+    comment     TEXT,
+    app_version VARCHAR(32),
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 COMMIT;

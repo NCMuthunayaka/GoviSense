@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
 import '../data/auth_repository.dart';
+import '../../../core/storage/offline_queue_store.dart';
 import '../../../shared/widgets/brand_mark.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/localization/app_locale.dart';
@@ -33,6 +34,7 @@ class _AuthPageState extends State<AuthPage> {
   final _form = GlobalKey<FormState>();
   final _username = TextEditingController();
   final _password = TextEditingController();
+  final _confirmPassword = TextEditingController();
   final _fullName = TextEditingController();
   final _officerCode = TextEditingController();
   bool _signUp = false;
@@ -40,11 +42,46 @@ class _AuthPageState extends State<AuthPage> {
   String _district = 'Anuradhapura';
   bool _loading = false;
   bool _obscure = true;
+  bool _termsAccepted = true;
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _restoreAuthDraft();
+  }
+
+  Future<void> _restoreAuthDraft() async {
+    final draft = await OfflineQueueStore.instance.loadFormDraft('auth_login');
+    if (draft != null && mounted) {
+      setState(() {
+        final savedUser = draft['username']?.toString();
+        if (savedUser != null &&
+            savedUser.isNotEmpty &&
+            _username.text.isEmpty) {
+          _username.text = savedUser;
+        }
+        final savedRole = draft['role']?.toString();
+        if (savedRole == 'farmer' || savedRole == 'officer') {
+          _role = savedRole!;
+        }
+      });
+    }
+  }
+
+  void _saveAuthDraft() {
+    OfflineQueueStore.instance.saveFormDraft('auth_login', {
+      'username': _username.text.trim(),
+      'role': _role,
+      'district': _district,
+    });
+  }
+
   @override
   void dispose() {
     _username.dispose();
     _password.dispose();
+    _confirmPassword.dispose();
     _fullName.dispose();
     _officerCode.dispose();
     super.dispose();
@@ -52,6 +89,7 @@ class _AuthPageState extends State<AuthPage> {
 
   void _toggleMode() => setState(() {
     _signUp = !_signUp;
+    _confirmPassword.clear();
     _error = null;
   });
 
@@ -71,8 +109,159 @@ class _AuthPageState extends State<AuthPage> {
         : 'Unable to sign in. Check your credentials and connection.';
   }
 
+  Future<void> _showForgotPasswordDialog() async {
+    final userCtrl = TextEditingController(text: _username.text.trim());
+    final tokenCtrl = TextEditingController();
+    final newPassCtrl = TextEditingController();
+    String? statusMsg;
+    String? dialogError;
+    bool busy = false;
+    bool tokenRequested = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Reset Password'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: userCtrl,
+                  enabled: !busy,
+                  decoration: const InputDecoration(
+                    labelText: 'Username / email',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton(
+                  onPressed: busy
+                      ? null
+                      : () async {
+                          if (userCtrl.text.trim().isEmpty) return;
+                          setDialogState(() {
+                            busy = true;
+                            dialogError = null;
+                          });
+                          try {
+                            final res = await AuthRepository.instance
+                                .forgotPassword(userCtrl.text);
+                            final preview = res['reset_token']?.toString();
+                            setDialogState(() {
+                              busy = false;
+                              tokenRequested = true;
+                              if (preview != null && preview.isNotEmpty) {
+                                tokenCtrl.text = preview;
+                              }
+                              statusMsg =
+                                  res['message']?.toString() ??
+                                  'Reset instructions issued (valid 15 min).';
+                            });
+                          } catch (e) {
+                            setDialogState(() {
+                              busy = false;
+                              dialogError = _messageFor(e);
+                            });
+                          }
+                        },
+                  child: const Text('Request Reset Token'),
+                ),
+                if (statusMsg != null) ...[
+                  const SizedBox(height: 8),
+                  Text(statusMsg!, style: const TextStyle(fontSize: 12)),
+                ],
+                if (tokenRequested || tokenCtrl.text.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: tokenCtrl,
+                    enabled: !busy,
+                    decoration: const InputDecoration(labelText: 'Reset token'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: newPassCtrl,
+                    enabled: !busy,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'New password (min 8 chars)',
+                    ),
+                  ),
+                ],
+                if (dialogError != null) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    dialogError!,
+                    style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            if (tokenRequested || tokenCtrl.text.isNotEmpty)
+              FilledButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        if (newPassCtrl.text.length < 8) {
+                          setDialogState(
+                            () => dialogError =
+                                'Password must be at least 8 characters.',
+                          );
+                          return;
+                        }
+                        setDialogState(() {
+                          busy = true;
+                          dialogError = null;
+                        });
+                        try {
+                          await AuthRepository.instance.resetPassword(
+                            token: tokenCtrl.text,
+                            newPassword: newPassCtrl.text,
+                          );
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'Password reset complete. You can now sign in.',
+                                ),
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          setDialogState(() {
+                            busy = false;
+                            dialogError = _messageFor(e);
+                          });
+                        }
+                      },
+                child: Text(busy ? 'Resetting...' : 'Reset Password'),
+              ),
+          ],
+        ),
+      ),
+    );
+    userCtrl.dispose();
+    tokenCtrl.dispose();
+    newPassCtrl.dispose();
+  }
+
   Future<void> _submit() async {
     if (_loading || !_form.currentState!.validate()) return;
+    if (_signUp && !_termsAccepted) {
+      setState(() {
+        _error = 'Accept the Terms of Use and Privacy Policy to continue.';
+      });
+      return;
+    }
+    _saveAuthDraft();
     setState(() {
       _loading = true;
       _error = null;
@@ -86,6 +275,8 @@ class _AuthPageState extends State<AuthPage> {
           role: _role,
           district: _district,
           officerCode: _role == 'officer' ? _officerCode.text : null,
+          termsAccepted: _termsAccepted,
+          privacyAccepted: _termsAccepted,
         );
       } else {
         await AuthRepository.instance.login(_username.text, _password.text);
@@ -97,6 +288,7 @@ class _AuthPageState extends State<AuthPage> {
           );
         }
       }
+      await OfflineQueueStore.instance.clearFormDraft('auth_login');
       if (mounted) {
         context.go(AuthRepository.instance.home);
       }
@@ -353,6 +545,28 @@ class _AuthPageState extends State<AuthPage> {
                             return null;
                           },
                         ),
+                        if (_signUp) ...[
+                          const SizedBox(height: 14),
+                          TextFormField(
+                            controller: _confirmPassword,
+                            enabled: !_loading,
+                            obscureText: _obscure,
+                            autofillHints: const [AutofillHints.newPassword],
+                            decoration: InputDecoration(
+                              labelText: context.tr('Confirm password'),
+                              prefixIcon: const Icon(Icons.lock_outline),
+                            ),
+                            validator: (v) {
+                              if (v == null || v.isEmpty) {
+                                return context.tr('Confirm your password');
+                              }
+                              if (v != _password.text) {
+                                return context.tr('Passwords do not match');
+                              }
+                              return null;
+                            },
+                          ),
+                        ],
                         if (_signUp && _role == 'officer') ...[
                           const SizedBox(height: 14),
                           TextFormField(
@@ -365,7 +579,38 @@ class _AuthPageState extends State<AuthPage> {
                             ),
                           ),
                         ],
-                        const SizedBox(height: 20),
+                        if (_signUp) ...[
+                          const SizedBox(height: 12),
+                          Material(
+                            color: Colors.transparent,
+                            child: CheckboxListTile(
+                              value: _termsAccepted,
+                              onChanged: _loading
+                                  ? null
+                                  : (v) => setState(
+                                      () => _termsAccepted = v ?? false,
+                                    ),
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              controlAffinity: ListTileControlAffinity.leading,
+                              title: const Text(
+                                'I accept the GoviSense Terms of Use & Pseudonymous Privacy Policy',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ),
+                        ],
+                        if (!_signUp)
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: TextButton(
+                              onPressed: _loading
+                                  ? null
+                                  : _showForgotPasswordDialog,
+                              child: const Text('Forgot password?'),
+                            ),
+                          ),
+                        const SizedBox(height: 14),
                         ElevatedButton.icon(
                           onPressed: _loading ? null : _submit,
                           icon: Icon(

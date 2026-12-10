@@ -1,11 +1,16 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
+import '../../../core/monitoring/monitoring_service.dart';
+import '../../../core/storage/offline_queue_store.dart';
 import '../../auth/data/auth_repository.dart';
 import '../models/crop_item.dart';
-import '../models/planting_report.dart';
 import '../models/farmer_alert.dart';
 import '../models/farmer_profile.dart';
+import '../models/harvest_report.dart';
 import '../models/market_price_item.dart';
+import '../models/planting_report.dart';
 import '../services/farmer_api_service.dart';
 
 class FarmerRepository extends ChangeNotifier {
@@ -18,29 +23,63 @@ class FarmerRepository extends ChangeNotifier {
 
   final FarmerApiService _apiService;
   final Set<String> _syncingIds = {};
+  final Set<String> _syncingHarvestIds = {};
+  Timer? _retryTimer;
   int _localReportSequence = 0;
 
   late List<CropItem> _crops;
   late List<PlantingReport> _reports;
+  late List<HarvestReport> _harvestReports;
+  late List<PendingAlertAction> _pendingAlertActions;
   late List<FarmerAlert> _alerts;
   late List<MarketPriceItem> _marketPrices;
   late FarmerProfile _profile;
 
   bool _isLoadingApi = false;
   bool _isLiveConnected = false;
+  bool _offlineHydrated = false;
+  bool _disposed = false;
+  bool _profileConsentGiven = true;
+  String _profileLanguage = 'si';
+  Future<void>? _hydrationFuture;
+  RecommendationBatch? _lastBatch;
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) {
+      super.notifyListeners();
+    }
+  }
+
+  bool get profileConsentGiven => _profileConsentGiven;
+  String get profileLanguage => _profileLanguage;
 
   List<CropItem> get crops => List.unmodifiable(_crops);
   List<PlantingReport> get reports => List.unmodifiable(_reports);
+  List<HarvestReport> get harvestReports => List.unmodifiable(_harvestReports);
+  List<PendingAlertAction> get pendingAlertActions =>
+      List.unmodifiable(_pendingAlertActions);
   List<FarmerAlert> get alerts => List.unmodifiable(_alerts);
   List<MarketPriceItem> get marketPrices => List.unmodifiable(_marketPrices);
   FarmerProfile get profile => _profile;
   bool get isLoadingApi => _isLoadingApi;
   bool get isLiveConnected => _isLiveConnected;
   bool get isUsingOfflineFallback => !_isLiveConnected;
+  RecommendationBatch? get recommendationMeta => _lastBatch;
   List<PlantingReport> get pendingReports =>
-      _reports.where((r) => r.status == 'pending').toList();
+      _reports.where((r) => r.status != 'verified').toList();
+
+  int get totalPendingSyncCount =>
+      pendingReports.length +
+      _harvestReports.where((h) => !h.isVerified).length +
+      _pendingAlertActions.length;
 
   int get unreadAlertsCount => _alerts.where((a) => !a.isRead).length;
+
+  List<HarvestReport> harvestReportsForPlanting(String plantingReportId) =>
+      _harvestReports
+          .where((h) => h.plantingReportId == plantingReportId)
+          .toList();
 
   String get decPriceSummary {
     if (_marketPrices.isNotEmpty) {
@@ -67,7 +106,7 @@ class FarmerRepository extends ChangeNotifier {
       lastSyncTime: '',
     );
     _profile = _profile.copyWith(
-      farmerId: user.username ?? '',
+      farmerId: user.pseudonymousId ?? user.username ?? '',
       name: user.name ?? '',
       district: user.district ?? '',
       totalLandAcres: 0,
@@ -75,8 +114,87 @@ class FarmerRepository extends ChangeNotifier {
     );
     _crops = <CropItem>[];
     _reports = <PlantingReport>[];
+    _harvestReports = <HarvestReport>[];
+    _pendingAlertActions = <PendingAlertAction>[];
     _alerts = <FarmerAlert>[];
     _marketPrices = <MarketPriceItem>[];
+  }
+
+  Future<void> restoreOfflineState() {
+    if (_offlineHydrated) return Future.value();
+    return _hydrationFuture ??= _performRestoreOfflineState();
+  }
+
+  Future<void> _performRestoreOfflineState() async {
+    try {
+      final storedPlantings = await OfflineQueueStore.instance
+          .loadPlantingReports();
+    final storedHarvests = await OfflineQueueStore.instance.loadHarvestReports();
+    final storedActions =
+        await OfflineQueueStore.instance.loadPendingAlertActions();
+
+    if (storedPlantings.isNotEmpty) {
+      final merged = <PlantingReport>[..._reports];
+      for (final item in storedPlantings) {
+        final normalized = item.syncState == 'sending'
+            ? item.copyWith(syncState: 'saved_locally')
+            : item;
+        if (!merged.any(
+          (r) =>
+              r.clientId == normalized.clientId ||
+              (normalized.id.isNotEmpty && r.id == normalized.id),
+        )) {
+          merged.add(normalized);
+        }
+      }
+      _reports = merged;
+    }
+
+    if (storedHarvests.isNotEmpty) {
+      final mergedH = <HarvestReport>[..._harvestReports];
+      for (final item in storedHarvests) {
+        final normalized = item.syncState == 'sending'
+            ? item.copyWith(syncState: 'saved_locally')
+            : item;
+        if (!mergedH.any((h) => h.clientId == normalized.clientId)) {
+          mergedH.add(normalized);
+        }
+      }
+      _harvestReports = mergedH;
+    }
+
+    if (storedActions.isNotEmpty) {
+      _pendingAlertActions = storedActions;
+    }
+
+      if (totalPendingSyncCount > 0) {
+        _ensureRetryScheduler();
+      }
+      _offlineHydrated = true;
+      notifyListeners();
+    } finally {
+      _hydrationFuture = null;
+    }
+  }
+
+  void _ensureRetryScheduler() {
+    if (_retryTimer != null || totalPendingSyncCount == 0) return;
+    _retryTimer = Timer.periodic(const Duration(seconds: 45), (_) {
+      if (totalPendingSyncCount > 0) {
+        unawaited(syncAllPending());
+      } else {
+        _retryTimer?.cancel();
+        _retryTimer = null;
+      }
+    });
+  }
+
+  Future<void> _persistAllQueues() async {
+    await OfflineQueueStore.instance.savePlantingReports(_reports);
+    await OfflineQueueStore.instance.saveHarvestReports(_harvestReports);
+    await OfflineQueueStore.instance.savePendingAlertActions(
+      _pendingAlertActions,
+    );
   }
 
   /// Synchronize authenticated user profile and trigger live telemetry refresh
@@ -99,17 +217,63 @@ class FarmerRepository extends ChangeNotifier {
       district: effDist,
       division: _profile.division,
       totalLandAcres: totalLandAcres ?? _profile.totalLandAcres,
-      soilPh: (_profile.soilPh >= 5.0 && _profile.soilPh <= 8.0) ? _profile.soilPh : 6.5,
+      soilPh: (_profile.soilPh >= 5.0 && _profile.soilPh <= 8.0)
+          ? _profile.soilPh
+          : 6.5,
       lastSyncTime: 'Just now',
     );
     notifyListeners();
+    unawaited(restoreOfflineState().then((_) => refreshReportHistory()));
+    unawaited(loadSavedProfile());
     refreshRecommendations();
     refreshAlerts();
     refreshMarketPrices();
   }
 
+  /// Loads saved farmer profile from GET /api/farmer/profile instead of relying on defaults.
+  Future<void> loadSavedProfile() async {
+    if (_profile.farmerId.isEmpty) return;
+    try {
+      final saved = await _apiService.getFarmerProfile(
+        farmerId: _profile.farmerId,
+      );
+      if (saved == null) return;
+      final ha = (saved['total_land_ha'] as num?)?.toDouble();
+      final acres = ha != null && ha > 0 ? double.parse((ha * 2.47105).toStringAsFixed(2)) : null;
+      final irr = (saved['irrigation_type'] ?? saved['irrigation_code'] ?? '')
+          .toString()
+          .toLowerCase();
+      final ph = (saved['soil_ph'] as num?)?.toDouble();
+      final dist = saved['district']?.toString();
+      final div = saved['divisional_secretariat']?.toString();
+      final lang = saved['lang_code']?.toString() ?? saved['language']?.toString();
+      if (saved['consent_given'] is bool) {
+        _profileConsentGiven = saved['consent_given'] == true;
+      }
+      if (lang != null && lang.isNotEmpty) {
+        _profileLanguage = lang;
+      }
+      _profile = _profile.copyWith(
+        district: (dist != null && dist.isNotEmpty) ? dist : null,
+        division: (div != null && div.isNotEmpty) ? div : null,
+        totalLandAcres: acres,
+        isRainfed: irr.isNotEmpty ? irr == 'rainfed' : null,
+        soilPh: (ph != null && ph >= 5.0 && ph <= 8.0) ? ph : null,
+        lastSyncTime: 'Profile synced',
+      );
+      if (_disposed) return;
+      notifyListeners();
+      unawaited(refreshRecommendations());
+    } catch (_) {}
+  }
+
   /// Reset to clean guest state on logout
   void resetToGuest() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _offlineHydrated = false;
+    _hydrationFuture = null;
+    _lastBatch = null;
     _initData();
     notifyListeners();
   }
@@ -136,14 +300,58 @@ class FarmerRepository extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Updates farmer profile parcel conditions and recalibrates recommendations
+  /// Fetches server planting and harvest report history and merges with local durable queue.
+  Future<void> refreshReportHistory() async {
+    if (_profile.farmerId.isEmpty) return;
+    try {
+      final history = await _apiService.getFarmerReports(_profile.farmerId);
+      if (history == null) return;
+      final mergedPlantings = <PlantingReport>[...history.plantings];
+      for (final local in _reports) {
+        final alreadyOnServer = mergedPlantings.any(
+          (srv) =>
+              srv.id == local.id ||
+              (local.cropId.replaceFirst('crop-', '') ==
+                      srv.cropId.replaceFirst('crop-', '') &&
+                  local.season == srv.season &&
+                  (local.effectiveActualHa - srv.effectiveActualHa).abs() <
+                      0.02),
+        );
+        if (!alreadyOnServer) {
+          mergedPlantings.insert(0, local);
+        }
+      }
+      _reports = mergedPlantings;
+
+      final mergedHarvests = <HarvestReport>[...history.harvests];
+      for (final localH in _harvestReports) {
+        if (!mergedHarvests.any(
+          (srv) =>
+              srv.harvestId == localH.harvestId && localH.harvestId != null,
+        )) {
+          if (!localH.isVerified) {
+            mergedHarvests.insert(0, localH);
+          }
+        }
+      }
+      _harvestReports = mergedHarvests;
+      await _persistAllQueues();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  /// Updates farmer profile parcel conditions, persists them to server, and recalibrates recommendations
   Future<void> updateProfile({
     double? totalLandAcres,
     bool? isRainfed,
     double? soilPh,
     String? district,
     String? division,
+    bool? consentGiven,
+    String? language,
   }) async {
+    if (consentGiven != null) _profileConsentGiven = consentGiven;
+    if (language != null && language.isNotEmpty) _profileLanguage = language;
     _profile = _profile.copyWith(
       totalLandAcres: totalLandAcres,
       isRainfed: isRainfed,
@@ -153,6 +361,11 @@ class FarmerRepository extends ChangeNotifier {
       lastSyncTime: 'Just now',
     );
     notifyListeners();
+    await _apiService.saveFarmerProfile(
+      _profile,
+      consentGiven: _profileConsentGiven,
+      language: _profileLanguage,
+    );
     await refreshRecommendations();
   }
 
@@ -163,11 +376,14 @@ class FarmerRepository extends ChangeNotifier {
 
     try {
       final liveCrops = await _apiService.getTop3Recommendations(_profile);
-      if (liveCrops != null && liveCrops.isNotEmpty) {
+      _lastBatch = _apiService.lastRecommendationBatch;
+      if (_lastBatch != null && !_lastBatch!.dataAvailable) {
+        _crops = <CropItem>[];
+        _isLiveConnected = true;
+      } else if (liveCrops != null && liveCrops.isNotEmpty) {
         _crops = liveCrops;
         _isLiveConnected = true;
-        // Automatically attempt to sync any pending offline reports
-        retryPendingReports();
+        if (!_disposed) unawaited(syncAllPending());
       } else {
         _crops = <CropItem>[];
         _isLiveConnected = false;
@@ -186,7 +402,7 @@ class FarmerRepository extends ChangeNotifier {
     final ok = await _apiService.checkHealth();
     _isLiveConnected = ok;
     if (ok) {
-      retryPendingReports();
+      unawaited(syncAllPending());
     }
     notifyListeners();
     return ok;
@@ -235,9 +451,7 @@ class FarmerRepository extends ChangeNotifier {
     return (en: fallback, si: fallback, ta: fallback);
   }
 
-  /// Submits planting report.
-  /// If submission to backend fails or is offline, the report is saved as "pending"
-  /// for automatic background retry and the farmer is explicitly notified of offline status.
+  /// Submits planting report with durable local persistence and reconciliation.
   Future<PlantingReport> submitPlantingReport({
     required String cropId,
     required double areaAcres,
@@ -256,7 +470,6 @@ class FarmerRepository extends ChangeNotifier {
     final localId =
         'LOCAL-${DateTime.now().microsecondsSinceEpoch}-${++_localReportSequence}';
 
-    // A local queue key is not a server receipt or verified report ID.
     PlantingReport report = PlantingReport(
       id: localId,
       cropId: cropId,
@@ -271,6 +484,7 @@ class FarmerRepository extends ChangeNotifier {
       timestamp: DateTime.now().toString().substring(0, 16),
       receiptHash: '',
       status: 'pending',
+      syncState: 'sending',
       harvestOutcomeMt: harvestOutcomeMt,
       salePriceRsKg: salePriceRsKg,
       saleChannel: saleChannel,
@@ -281,21 +495,22 @@ class FarmerRepository extends ChangeNotifier {
 
     _syncingIds.add(report.clientId);
     _reports.insert(0, report);
+    await _persistAllQueues();
     notifyListeners();
 
-    // 2. Attempt live transmission to backend (FastAPI closed-loop feedback)
     PlantingReceipt? receipt;
+    String? failureReason;
     try {
       receipt = await _apiService.submitPlantingReport(report);
     } catch (e) {
       debugPrint('Planting report submission exception: $e');
+      failureReason = e.toString();
       receipt = null;
     } finally {
       _syncingIds.remove(report.clientId);
     }
 
     if (receipt != null) {
-      // Confirmed by backend -> mark verified
       report = report.withReceipt(receipt);
       _updateReportInList(report);
 
@@ -318,32 +533,264 @@ class FarmerRepository extends ChangeNotifier {
         ),
       );
     } else {
-      // Failed submit -> save as 'pending' and inform the farmer honestly
-      report = report.copyWith(status: 'pending');
-      _updateReportInList(report);
+      // Check whether the server already persisted it during an uncertain response
+      final reconciled = await _reconcileDuplicateOnServer(report);
+      if (reconciled != null) {
+        report = reconciled;
+        _updateReportInList(report);
+      } else {
+        final nextState = failureReason != null ? 'failed' : 'saved_locally';
+        report = report.copyWith(
+          status: 'pending',
+          syncState: nextState,
+          lastError: failureReason ?? 'Saved locally offline · awaiting connection',
+          retryCount: report.retryCount + 1,
+        );
+        _updateReportInList(report);
+        _ensureRetryScheduler();
+        unawaited(
+          MonitoringService.instance.recordSyncFailure(
+            'planting_report',
+            report.lastError ?? 'offline',
+          ),
+        );
 
-      _alerts.insert(
-        0,
-        FarmerAlert(
-          id: 'alert-pending-${DateTime.now().millisecondsSinceEpoch}',
-          type: AlertType.market,
-          titleEn: 'Submission Pending Sync (${names.en})',
-          titleSi: 'වාර්තාව සමමුහුර්ත වීම පොරොත්තුයි (${names.si})',
-          titleTa: 'அறிக்கை ஒத்திசைவு நிலுவையில் உள்ளது (${names.ta})',
-          messageEn:
-              'Unable to reach ${_profile.district} Agrarian Ledger. Report ${report.id} kept pending in this app session. Retry when connected; durable offline saving is not available yet.',
-          messageSi:
-              'අනුරාධපුර ගොවිජන ලේඛනය වෙත සම්බන්ධ විය නොහැක. වාර්තාව ${report.id} "පොරොත්තු" ලෙස දේශීයව සුරකින ලද අතර සබඳතාව යථා තත්ත්වයට පත් වූ විට ස්වයංක්‍රීයව නැවත උත්සාහ කරනු ඇත.',
-          messageTa:
-              'விவசாய லெட்ஜரை இணைக்க முடியவில்லை. அறிக்கை ${report.id} "நிலுவையில்" சேமிக்கப்பட்டது, இணைப்பு கிடைத்ததும் மீண்டும் அனுப்பப்படும்.',
-          timestamp: 'Just now',
-          isRead: false,
-        ),
-      );
+        _alerts.insert(
+          0,
+          FarmerAlert(
+            id: 'alert-pending-${DateTime.now().millisecondsSinceEpoch}',
+            type: AlertType.market,
+            titleEn: 'Submission Saved Locally (${names.en})',
+            titleSi: 'වාර්තාව දේශීයව සුරැකිණි (${names.si})',
+            titleTa: 'அறிக்கை உள்ளூரில் சேமிக்கப்பட்டது (${names.ta})',
+            messageEn:
+                'Unable to reach ${_profile.district} Agrarian Ledger. Report ${report.clientId} is saved locally and queued for automatic retry.',
+            messageSi:
+                'අනුරාධපුර ගොවිජන ලේඛනය වෙත සම්බන්ධ විය නොහැක. වාර්තාව ${report.clientId} දේශීයව සුරකින ලද අතර සබඳතාව යථා තත්ත්වයට පත් වූ විට ස්වයංක්‍රීයව නැවත උත්සාහ කරනු ඇත.',
+            messageTa:
+                'விவசாய லெட்ஜரை இணைக்க முடியவில்லை. அறிக்கை ${report.clientId} உள்ளூரில் சேமிக்கப்பட்டது, இணைப்பு கிடைத்ததும் மீண்டும் அனுப்பப்படும்.',
+            timestamp: 'Just now',
+            isRead: false,
+          ),
+        );
+      }
     }
 
+    await _persistAllQueues();
     notifyListeners();
     return report;
+  }
+
+  Future<PlantingReport?> _reconcileDuplicateOnServer(
+    PlantingReport local,
+  ) async {
+    if (local.pseudonymousId.isEmpty) return null;
+    try {
+      final serverHistory = await _apiService.getFarmerReports(
+        local.pseudonymousId,
+      );
+      if (serverHistory == null) return null;
+      final normCrop = local.cropId.replaceFirst('crop-', '');
+      for (final srv in serverHistory.plantings) {
+        final srvCrop = srv.cropId.replaceFirst('crop-', '');
+        if (srvCrop == normCrop &&
+            srv.season == local.season &&
+            (srv.effectiveActualHa - local.effectiveActualHa).abs() < 0.02 &&
+            srv.hasVerifiedReceipt) {
+          return local.copyWith(
+            id: srv.id,
+            receiptHash: srv.receiptHash,
+            status: 'verified',
+            syncState: 'verified',
+            clearError: true,
+          );
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  /// Edits and resubmits a planting report (supports pending, failed, or verified corrections).
+  Future<PlantingReport?> editPlantingReport(
+    String clientId, {
+    required double areaAcres,
+    required String irrigationType,
+    String? plantingDate,
+    String? notes,
+  }) async {
+    final idx = _reports.indexWhere((r) => r.clientId == clientId);
+    if (idx < 0) return null;
+    var target = _reports[idx].copyWith(
+      areaAcres: areaAcres,
+      irrigationType: irrigationType,
+      plantingDate: plantingDate,
+      notes: notes,
+      syncState: 'sending',
+      clearError: true,
+    );
+    _updateReportInList(target);
+    await _persistAllQueues();
+    notifyListeners();
+
+    PlantingReceipt? receipt;
+    try {
+      if (target.hasVerifiedReceipt && target.id.startsWith('REP-')) {
+        receipt = await _apiService.updatePlantingReport(target);
+      } else {
+        receipt = await _apiService.submitPlantingReport(target);
+      }
+    } catch (_) {
+      receipt = null;
+    }
+
+    if (receipt != null) {
+      target = target.withReceipt(receipt);
+    } else {
+      target = target.copyWith(
+        syncState: 'failed',
+        lastError: 'Update could not reach server. Retry when online.',
+      );
+    }
+    _updateReportInList(target);
+    await _persistAllQueues();
+    notifyListeners();
+    return target;
+  }
+
+  /// Submits Stage 2 post-harvest telemetry linked to a planting report.
+  Future<HarvestReport> submitHarvestReport({
+    required PlantingReport plantingReport,
+    required double areaHarvestedHa,
+    required double harvestQuantityKg,
+    required double lossKg,
+    required double quantitySoldKg,
+    required double quantityStoredKg,
+    double? salePriceRsKg,
+    String? saleChannel,
+    String? harvestDate,
+    String? notes,
+  }) async {
+    final localId =
+        'HVST-LOCAL-${DateTime.now().microsecondsSinceEpoch}-${++_localReportSequence}';
+    var report = HarvestReport(
+      clientId: localId,
+      plantingReportId: plantingReport.id,
+      pseudonymousId: plantingReport.pseudonymousId.isNotEmpty
+          ? plantingReport.pseudonymousId
+          : _profile.farmerId,
+      cropId: plantingReport.cropId,
+      season: plantingReport.season,
+      areaHarvestedHa: areaHarvestedHa,
+      harvestQuantityKg: harvestQuantityKg,
+      lossKg: lossKg,
+      quantitySoldKg: quantitySoldKg,
+      quantityStoredKg: quantityStoredKg,
+      salePriceRsKg: salePriceRsKg,
+      saleChannel: saleChannel,
+      harvestDate: harvestDate,
+      notes: notes,
+      syncState: 'sending',
+      createdAt: DateTime.now().toUtc().toIso8601String(),
+    );
+
+    _harvestReports.insert(0, report);
+    _syncingHarvestIds.add(localId);
+    await _persistAllQueues();
+    notifyListeners();
+
+    HarvestReport? confirmed;
+    try {
+      confirmed = await _apiService.submitHarvestReport(report);
+    } catch (_) {
+      confirmed = null;
+    } finally {
+      _syncingHarvestIds.remove(localId);
+    }
+
+    if (confirmed != null) {
+      report = confirmed;
+    } else {
+      report = report.copyWith(
+        syncState: 'saved_locally',
+        lastError: 'Saved locally offline · queued for harvest sync',
+        retryCount: 1,
+      );
+      _ensureRetryScheduler();
+    }
+
+    _harvestReports = _harvestReports
+        .map((h) => h.clientId == report.clientId ? report : h)
+        .toList();
+    await _persistAllQueues();
+    notifyListeners();
+    return report;
+  }
+
+  Future<int> syncAllPending() async {
+    var synced = await retryPendingReports();
+    synced += await _retryPendingHarvests();
+    synced += await _retryPendingAlertActions();
+    return synced;
+  }
+
+  Future<int> _retryPendingHarvests() async {
+    final pending = _harvestReports.where((h) => !h.isVerified).toList();
+    if (pending.isEmpty) return 0;
+    int count = 0;
+    for (final item in pending) {
+      if (item.plantingReportId.startsWith('LOCAL-')) continue;
+      if (!_syncingHarvestIds.add(item.clientId)) continue;
+      try {
+        final confirmed = await _apiService.submitHarvestReport(item);
+        if (confirmed != null) {
+          _harvestReports = _harvestReports
+              .map((h) => h.clientId == item.clientId ? confirmed : h)
+              .toList();
+          count++;
+        }
+      } catch (_) {
+      } finally {
+        _syncingHarvestIds.remove(item.clientId);
+      }
+    }
+    if (count > 0) {
+      await _persistAllQueues();
+      notifyListeners();
+    }
+    return count;
+  }
+
+  Future<int> _retryPendingAlertActions() async {
+    if (_pendingAlertActions.isEmpty) return 0;
+    final remaining = <PendingAlertAction>[];
+    int synced = 0;
+    for (final act in _pendingAlertActions) {
+      bool ok = false;
+      try {
+        if (act.actionType == 'ask_officer' && act.question != null) {
+          ok = await _apiService.askOfficer(
+            act.alertId,
+            act.farmerId,
+            act.question!,
+          );
+        } else {
+          ok = await _apiService.acknowledgeAlert(act.alertId, act.farmerId);
+        }
+      } catch (_) {
+        ok = false;
+      }
+      if (ok) {
+        synced++;
+      } else {
+        remaining.add(
+          act.copyWith(syncState: 'failed', retryCount: act.retryCount + 1),
+        );
+      }
+    }
+    _pendingAlertActions = remaining;
+    await _persistAllQueues();
+    if (synced > 0) notifyListeners();
+    return synced;
   }
 
   /// Retries all pending offline reports against the live API
@@ -354,6 +801,8 @@ class FarmerRepository extends ChangeNotifier {
     int syncedCount = 0;
     for (final rep in pending) {
       if (!_syncingIds.add(rep.clientId)) continue;
+      _updateReportInList(rep.copyWith(syncState: 'sending', clearError: true));
+      notifyListeners();
       try {
         final receipt = await _apiService.submitPlantingReport(rep);
         if (receipt != null) {
@@ -379,17 +828,37 @@ class FarmerRepository extends ChangeNotifier {
               isRead: false,
             ),
           );
+        } else {
+          final reconciled = await _reconcileDuplicateOnServer(rep);
+          if (reconciled != null) {
+            _updateReportInList(reconciled);
+            syncedCount++;
+          } else {
+            _updateReportInList(
+              rep.copyWith(
+                syncState: 'failed',
+                retryCount: rep.retryCount + 1,
+                lastError: 'Server did not confirm receipt',
+              ),
+            );
+          }
         }
       } catch (e) {
         debugPrint('Retry sync failed for ${rep.id}: $e');
+        _updateReportInList(
+          rep.copyWith(
+            syncState: 'failed',
+            retryCount: rep.retryCount + 1,
+            lastError: e.toString(),
+          ),
+        );
       } finally {
         _syncingIds.remove(rep.clientId);
       }
     }
 
-    if (syncedCount > 0) {
-      notifyListeners();
-    }
+    await _persistAllQueues();
+    notifyListeners();
     return syncedCount;
   }
 
@@ -416,7 +885,7 @@ class FarmerRepository extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Acknowledges an alert and syncs status with backend /api/alerts/{id}/acknowledge
+  /// Acknowledges an alert and syncs status durably with backend
   void acknowledgeAlert(String alertId) {
     _alerts = _alerts.map((a) {
       if (a.id == alertId) {
@@ -426,10 +895,24 @@ class FarmerRepository extends ChangeNotifier {
     }).toList();
     notifyListeners();
 
-    _apiService.acknowledgeAlert(alertId, _profile.farmerId);
+    unawaited(() async {
+      final ok = await _apiService.acknowledgeAlert(alertId, _profile.farmerId);
+      if (!ok) {
+        _pendingAlertActions.add(
+          PendingAlertAction(
+            clientId: 'ACK-${DateTime.now().microsecondsSinceEpoch}',
+            actionType: 'acknowledge',
+            alertId: alertId,
+            farmerId: _profile.farmerId,
+          ),
+        );
+        await _persistAllQueues();
+        _ensureRetryScheduler();
+      }
+    }());
   }
 
-  /// Records a farmer inquiry to the extension officer and syncs with backend /api/alerts/{id}/ask
+  /// Records a farmer inquiry and syncs durably with backend
   void askOfficer(String alertId, String question) {
     _alerts = _alerts.map((a) {
       if (a.id == alertId) {
@@ -439,7 +922,26 @@ class FarmerRepository extends ChangeNotifier {
     }).toList();
     notifyListeners();
 
-    _apiService.askOfficer(alertId, _profile.farmerId, question);
+    unawaited(() async {
+      final ok = await _apiService.askOfficer(
+        alertId,
+        _profile.farmerId,
+        question,
+      );
+      if (!ok) {
+        _pendingAlertActions.add(
+          PendingAlertAction(
+            clientId: 'ASK-${DateTime.now().microsecondsSinceEpoch}',
+            actionType: 'ask_officer',
+            alertId: alertId,
+            farmerId: _profile.farmerId,
+            question: question,
+          ),
+        );
+        await _persistAllQueues();
+        _ensureRetryScheduler();
+      }
+    }());
   }
 
   void addOfficerDecisionAlert(String decision, String crop) {
@@ -464,5 +966,12 @@ class FarmerRepository extends ChangeNotifier {
       ),
     );
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _retryTimer?.cancel();
+    super.dispose();
   }
 }

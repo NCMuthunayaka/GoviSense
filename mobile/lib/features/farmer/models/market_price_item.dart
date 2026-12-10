@@ -84,8 +84,10 @@ class MarketPriceItem {
   }
 
   static String _formatPrice(dynamic value) {
-    if (value is num) return 'Rs ${value.toStringAsFixed(2)} / kg';
-    return value?.toString() ?? '';
+    if (value is num && value.isFinite && value > 0) {
+      return 'Rs ${value.toStringAsFixed(2)} / kg';
+    }
+    return 'Data unavailable';
   }
 
   Map<String, dynamic> toJson() {

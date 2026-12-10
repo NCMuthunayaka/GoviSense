@@ -14,9 +14,11 @@ import time
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List
 
-from fastapi import APIRouter, HTTPException, Header, Depends, status
+from fastapi import APIRouter, HTTPException, Header, status
 from pydantic import BaseModel
+from sqlalchemy import func
 
+from govisense.api.auth import SECRET_KEY
 from govisense.db.lookups import ensure_farmer_profile, ensure_officer
 from govisense.db.models import (
     UserModel,
@@ -27,10 +29,8 @@ from govisense.db.session import get_session, init_db
 
 router = APIRouter(prefix="", tags=["Authentication"])
 
-SECRET_KEY = "govisense-phase1-secret-key-2026"
-
 # Registered default seed accounts
-SEED_USERS = [
+SEED_USERS: List[Dict[str, Any]] = [
     {
         "username": "nimal@agriculture.gov.lk",
         "password": "officer123",
@@ -71,36 +71,39 @@ def ensure_seed_users() -> None:
         init_db()
         with get_session() as session:
             for u in SEED_USERS:
-                existing = session.query(UserModel).filter(UserModel.username == u["username"]).first()
-                if existing and u["username"] == "gayanathkrishan06@gmail.com":
-                    existing.password_hash = u["password_hash"]
+                uname = str(u["username"]).strip().lower()
+                existing = session.query(UserModel).filter(func.lower(UserModel.username) == uname).first()
+                if existing and uname == "gayanathkrishan06@gmail.com":
+                    existing.password_hash = str(u["password_hash"])
                     existing.role_code = "admin"
-                    existing.full_name = u["name"]
+                    existing.full_name = str(u["name"])
                     continue
                 if not existing:
                     if u["role"] in ("officer", "admin") and u.get("officer_id"):
                         ensure_officer(
                             session,
-                            officer_id=u["officer_id"],
-                            name=u["name"],
-                            district=u["district"],
+                            officer_id=str(u["officer_id"]),
+                            name=str(u["name"]),
+                            district=str(u["district"]),
                             role="Agricultural Extension Officer" if u["role"] == "officer" else "Crop Forecaster",
                         )
 
                     if u["role"] == "farmer" and u.get("pseudonymous_id"):
                         ensure_farmer_profile(
                             session,
-                            pseudonymous_id=u["pseudonymous_id"],
-                            district=u["district"],
+                            pseudonymous_id=str(u["pseudonymous_id"]),
+                            district=str(u["district"]),
                             total_land_ha=1.5,
                             irrigation_type="irrigated",
                             consent_given=True,
                         )
 
+                    raw_hash = u.get("password_hash")
+                    pw_hash = str(raw_hash) if raw_hash else hash_password(str(u.get("password") or ""))
                     new_user = UserModel(
-                        username=u["username"],
-                        password_hash=u.get("password_hash") or hash_password(u["password"]),
-                        role_code=u["role"],
+                        username=str(u["username"]),
+                        password_hash=pw_hash,
+                        role_code=str(u["role"]),
                         officer_id=u.get("officer_id"),
                         pseudonymous_id=u.get("pseudonymous_id"),
                         full_name=u.get("name"),
@@ -206,11 +209,16 @@ def login(req: LoginRequest):
     db_user = None
     try:
         with get_session() as session:
-            db_user = session.query(UserModel).filter(UserModel.username == email_clean).first()
+            db_user = session.query(UserModel).filter(func.lower(UserModel.username) == email_clean).first()
             if not db_user:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Invalid credentials. User not found.",
+                )
+            if not db_user.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="User account is deactivated.",
                 )
             if not verify_password(req.password, db_user.password_hash):
                 raise HTTPException(
