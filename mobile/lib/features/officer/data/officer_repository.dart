@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/network/api_exceptions.dart';
 import '../../auth/data/auth_repository.dart';
 
 import 'package:flutter/foundation.dart';
@@ -610,27 +611,45 @@ class OfficerRepository extends ChangeNotifier {
         },
       );
       final data = response.data!;
-      final hash = data['record_hash'] as String;
-      final runId = data['run_id'] as String;
-      final id = data['decision_id'] as String;
-      if (!RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(hash) ||
+      final hash = data['record_hash'];
+      final runId = data['run_id'];
+      final id = data['decision_id'];
+      final timestamp = data['timestamp'];
+      if (hash is! String ||
+          !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(hash) ||
+          runId is! String ||
           runId.isEmpty ||
-          id.isEmpty) {
-        throw const FormatException('Invalid audit receipt');
+          id is! String ||
+          id.isEmpty ||
+          timestamp is! String ||
+          timestamp.isEmpty) {
+        throw const FormatException(
+          'The server response is missing a valid decision ID, run ID, timestamp, or SHA-256 record hash.',
+        );
       }
       final decision = OfficerDecision(
         id: id,
         runId: runId,
         recordHash: hash,
         decision: decisionText,
-        date: data['timestamp'] as String,
+        date: timestamp,
         assumptions: 'Area: $_area ha; yield: $_yieldValue t/ha',
       );
       if (_disposed) return null;
       _decisions.insert(0, decision);
       return decision;
-    } catch (_) {
-      if (!_disposed) decisionError = 'Unable to confirm the directive. Check the server ledger before retrying.';
+    } catch (error) {
+      if (!_disposed) {
+        final detail = switch (error) {
+          ApiRequestException(:final message) =>
+            'Server request failed: $message. Check your connection, API address, and officer sign-in.',
+          FormatException(:final message) =>
+            'The server response could not be verified: $message',
+          _ => 'Unexpected ${error.runtimeType} while recording the directive.',
+        };
+        decisionError =
+            '$detail If the request may have reached the server, check the server ledger before retrying.';
+      }
       return null;
     } finally {
       savingDecision = false;

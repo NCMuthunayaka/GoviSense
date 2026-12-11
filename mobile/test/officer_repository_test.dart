@@ -218,5 +218,49 @@ void main() {
     );
     expect(await repository.recordDecision('Test'), isNull);
     expect(repository.decisions, isEmpty);
+    expect(repository.decisionError, contains('valid decision ID'));
   });
+
+  test(
+    'shows the server validation error when recording a directive fails',
+    () async {
+      dio.interceptors.clear();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            if (options.path.endsWith('/me')) {
+              handler.resolve(
+                Response(
+                  requestOptions: options,
+                  data: {'username': 'officer', 'role': 'officer'},
+                ),
+              );
+              return;
+            }
+            handler.reject(
+              DioException(
+                requestOptions: options,
+                response: Response(
+                  requestOptions: options,
+                  statusCode: 422,
+                  data: {'detail': 'Officer identity is not valid'},
+                ),
+              ),
+            );
+          },
+        ),
+      );
+
+      expect(await repository.recordDecision('Test'), isNull);
+      expect(repository.decisions, isEmpty);
+      expect(
+        repository.decisionError,
+        contains('Officer identity is not valid'),
+      );
+      expect(
+        repository.decisionError,
+        contains('server ledger before retrying'),
+      );
+    },
+  );
 }

@@ -43,6 +43,16 @@ class ApiClient {
     },
   );
 
+  String _requestErrorMessage(DioException error) {
+    final responseData = error.response?.data;
+    if (responseData is Map && responseData['detail'] is String) {
+      return responseData['detail'] as String;
+    }
+    final statusCode = error.response?.statusCode;
+    if (statusCode != null) return 'Server returned HTTP $statusCode.';
+    return error.message ?? 'The request could not be completed.';
+  }
+
   Future<Response<T>> _executeWithRefresh<T>(
     String method,
     String path,
@@ -85,9 +95,7 @@ class ApiClient {
             if (retryError.response?.statusCode == 401) {
               await AuthRepository.instance.logout();
             }
-            throw ApiRequestException(
-              retryError.message ?? 'The request could not be completed.',
-            );
+            throw ApiRequestException(_requestErrorMessage(retryError));
           }
         }
         await AuthRepository.instance.logout();
@@ -100,9 +108,7 @@ class ApiClient {
         statusCode: error.response?.statusCode,
         errorMessage: error.message,
       );
-      throw ApiRequestException(
-        error.message ?? 'The request could not be completed.',
-      );
+      throw ApiRequestException(_requestErrorMessage(error));
     }
   }
 
