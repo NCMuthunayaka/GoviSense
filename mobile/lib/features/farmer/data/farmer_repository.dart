@@ -28,6 +28,7 @@ class FarmerRepository extends ChangeNotifier {
   int _localReportSequence = 0;
 
   late List<CropItem> _crops;
+  List<Map<String, String>> _supportedCrops = [];
   late List<PlantingReport> _reports;
   late List<HarvestReport> _harvestReports;
   late List<PendingAlertAction> _pendingAlertActions;
@@ -55,6 +56,8 @@ class FarmerRepository extends ChangeNotifier {
   String get profileLanguage => _profileLanguage;
 
   List<CropItem> get crops => List.unmodifiable(_crops);
+  List<Map<String, String>> get supportedCrops =>
+      List.unmodifiable(_supportedCrops);
   List<PlantingReport> get reports => List.unmodifiable(_reports);
   List<HarvestReport> get harvestReports => List.unmodifiable(_harvestReports);
   List<PendingAlertAction> get pendingAlertActions =>
@@ -113,6 +116,7 @@ class FarmerRepository extends ChangeNotifier {
       soilPh: 6.5,
     );
     _crops = <CropItem>[];
+    _supportedCrops = [];
     _reports = <PlantingReport>[];
     _harvestReports = <HarvestReport>[];
     _pendingAlertActions = <PendingAlertAction>[];
@@ -379,6 +383,11 @@ class FarmerRepository extends ChangeNotifier {
     notifyListeners();
 
     try {
+      try {
+        _supportedCrops = await _apiService.getSupportedCropCatalog();
+      } catch (_) {
+        _supportedCrops = [];
+      }
       final liveCrops = await _apiService.getTop3Recommendations(_profile);
       _lastBatch = _apiService.lastRecommendationBatch;
       if (_lastBatch != null && !_lastBatch!.dataAvailable) {

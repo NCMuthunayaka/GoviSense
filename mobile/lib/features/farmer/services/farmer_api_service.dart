@@ -69,6 +69,36 @@ class FarmerApiService {
   final ApiClient _client;
   RecommendationBatch? lastRecommendationBatch;
 
+  Future<List<Map<String, String>>> getSupportedCropCatalog() async {
+    final response = await _client.get('/api/farmer/crops');
+    final root = _asMap(response.data);
+    final items = root['crops'];
+    if (response.statusCode != 200 || items is! List) {
+      throw const FormatException('Invalid crop catalogue response');
+    }
+    return items
+        .whereType<Map>()
+        .map(
+          (item) => {
+            'crop_id': item['crop_id']?.toString() ?? '',
+            'name_en':
+                item['crop_name']?.toString() ??
+                item['crop_id']?.toString() ??
+                '',
+            'name_si':
+                item['crop_name_si']?.toString() ??
+                item['crop_name']?.toString() ??
+                '',
+            'name_ta':
+                item['crop_name_ta']?.toString() ??
+                item['crop_name']?.toString() ??
+                '',
+          },
+        )
+        .where((item) => item['crop_id']!.isNotEmpty)
+        .toList();
+  }
+
   Future<bool> checkHealth() async {
     try {
       return (await _client.get('/api/health')).statusCode == 200;
@@ -339,10 +369,7 @@ class FarmerApiService {
     final p10Raw = range['p10_rs_per_acre'];
     final p90Raw = range['p90_rs_per_acre'];
     final hasPriceData =
-        p10Raw is num &&
-        p10Raw.isFinite &&
-        p90Raw is num &&
-        p90Raw.isFinite;
+        p10Raw is num && p10Raw.isFinite && p90Raw is num && p90Raw.isFinite;
     final p10 = _number(p10Raw);
     final p90 = _number(p90Raw);
     final score = _number(json['fit_score']);
@@ -374,7 +401,9 @@ class FarmerApiService {
       photoCredit: json['photo_credit']?.toString() ?? '',
       profitMin: p10.round(),
       profitMax: p90.round(),
-      profitFormattedEn: hasPriceData ? _range(p10, p90) : 'Margin estimate unavailable',
+      profitFormattedEn: hasPriceData
+          ? _range(p10, p90)
+          : 'Margin estimate unavailable',
       profitFormattedSi: hasPriceData ? _range(p10, p90) : 'මිල දත්ත නොමැත',
       profitFormattedTa: hasPriceData ? _range(p10, p90) : 'விலை தரவு இல்லை',
       risk: risk,
@@ -410,9 +439,7 @@ class FarmerApiService {
       cultivationCostTa: costStr,
       sourceNote: json['source_note']?.toString() ?? '',
       licence:
-          json['licence']?.toString() ??
-          root?['licence']?.toString() ??
-          '',
+          json['licence']?.toString() ?? root?['licence']?.toString() ?? '',
       dataQuality:
           json['supply_data_quality']?.toString() ??
           root?['data_quality']?.toString() ??
@@ -427,7 +454,8 @@ class FarmerApiService {
           '',
       hasSpiData: hasSpiData,
       hasPriceData: hasPriceData,
-      stopRuleTriggered: json['stop_rule_triggered'] == true || json['status'] == 'PAUSED',
+      stopRuleTriggered:
+          json['stop_rule_triggered'] == true || json['status'] == 'PAUSED',
       asOf: root?['as_of']?.toString() ?? '',
       modelVersion: root?['model_version']?.toString() ?? '',
       dataVersion: root?['data_version']?.toString() ?? '',
@@ -469,9 +497,14 @@ class FarmerApiService {
         '/api/farmer/profile',
         data: {
           'pseudonymous_id': profile.farmerId,
-          'district': profile.district.isNotEmpty ? profile.district : 'Anuradhapura',
-          if (profile.division.isNotEmpty) 'divisional_secretariat': profile.division,
-          'total_land_ha': profile.landHectares > 0 ? profile.landHectares : 0.4,
+          'district': profile.district.isNotEmpty
+              ? profile.district
+              : 'Anuradhapura',
+          if (profile.division.isNotEmpty)
+            'divisional_secretariat': profile.division,
+          'total_land_ha': profile.landHectares > 0
+              ? profile.landHectares
+              : 0.4,
           'irrigation_type': profile.isRainfed ? 'rainfed' : 'irrigated',
           'soil_ph': profile.soilPh,
           'consent_given': consentGiven,
@@ -497,13 +530,17 @@ class FarmerApiService {
     }
   }
 
-  static ({String reportId, String receiptHash})? parseReceiptQrUrl(String raw) {
+  static ({String reportId, String receiptHash})? parseReceiptQrUrl(
+    String raw,
+  ) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
     final uri = Uri.tryParse(trimmed);
     if (uri == null) return null;
     final hash =
-        uri.queryParameters['receipt_hash'] ?? uri.queryParameters['hash'] ?? '';
+        uri.queryParameters['receipt_hash'] ??
+        uri.queryParameters['hash'] ??
+        '';
     String reportId = uri.queryParameters['report_id'] ?? '';
     if (reportId.isEmpty) {
       final segs = uri.pathSegments;

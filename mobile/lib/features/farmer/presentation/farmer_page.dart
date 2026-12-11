@@ -145,7 +145,12 @@ class _FarmerPageState extends State<FarmerPage> {
             : 6.5;
       }
       if (_repo.crops.isNotEmpty &&
-          !_repo.crops.any((c) => c.id == _selectedCropId)) {
+          !_repo.crops.any((c) => c.id == _selectedCropId) &&
+          !_repo.supportedCrops.any(
+            (c) =>
+                c['crop_id'] ==
+                _selectedCropId.replaceFirst(RegExp(r'^crop-'), ''),
+          )) {
         _selectedCropId = _repo.crops.first.id;
       }
       final current = _latestSubmittedReport;
@@ -1328,7 +1333,8 @@ class _FarmerPageState extends State<FarmerPage> {
     }
 
     final crops = _repo.crops;
-    if (crops.isEmpty) {
+    final catalog = _repo.supportedCrops;
+    if (crops.isEmpty && catalog.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -1353,10 +1359,26 @@ class _FarmerPageState extends State<FarmerPage> {
         ),
       );
     }
-    final selectedCrop = crops.firstWhere(
-      (c) => c.id == _selectedCropId,
-      orElse: () => crops.first,
-    );
+    final selectedCropName =
+        crops
+            .where((c) => c.id == _selectedCropId)
+            .map((c) => c.localizedName(_language))
+            .firstOrNull ??
+        catalog
+            .where(
+              (c) =>
+                  c['crop_id'] ==
+                  _selectedCropId.replaceFirst(RegExp(r'^crop-'), ''),
+            )
+            .map(
+              (c) => _language == AppLanguage.si
+                  ? c['name_si']!
+                  : _language == AppLanguage.ta
+                  ? c['name_ta']!
+                  : c['name_en']!,
+            )
+            .firstOrNull ??
+        _selectedCropId;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -1466,12 +1488,62 @@ class _FarmerPageState extends State<FarmerPage> {
               ),
             );
           }),
+          if (catalog.any(
+            (entry) => !crops.any(
+              (c) =>
+                  c.id.replaceFirst(RegExp(r'^crop-'), '') == entry['crop_id'],
+            ),
+          )) ...[
+            const SizedBox(height: 8),
+            const LocalizedText(
+              'Other crops in the supported catalogue',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
+            ...catalog
+                .where(
+                  (entry) => !crops.any(
+                    (c) =>
+                        c.id.replaceFirst(RegExp(r'^crop-'), '') ==
+                        entry['crop_id'],
+                  ),
+                )
+                .map((entry) {
+                  final id = 'crop-${entry['crop_id']!}';
+                  final name = _language == AppLanguage.si
+                      ? entry['name_si']!
+                      : _language == AppLanguage.ta
+                      ? entry['name_ta']!
+                      : entry['name_en']!;
+                  final selected = id == _selectedCropId;
+                  return ListTile(
+                    title: Text(name),
+                    trailing: selected
+                        ? const Icon(
+                            Icons.check_circle,
+                            color: AppTheme.primary,
+                          )
+                        : null,
+                    selected: selected,
+                    selectedTileColor: AppTheme.primaryTint,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      side: BorderSide(
+                        color: selected
+                            ? AppTheme.primary
+                            : AppTheme.cardBorder,
+                      ),
+                    ),
+                    onTap: () => setState(() => _selectedCropId = id),
+                  );
+                }),
+          ],
         ],
 
         // STEP 2: Acreage & Water
         if (_reportStep == 2) ...[
           LocalizedText(
-            'Target Crop: ${selectedCrop.localizedName(_language)}',
+            'Selected crop: $selectedCropName',
             style: const TextStyle(
               fontSize: 13,
               fontWeight: FontWeight.bold,
