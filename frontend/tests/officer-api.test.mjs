@@ -118,6 +118,55 @@ test("officer code verification and admin approval use protected auth routes", a
   await api.approveOfficerRegistration("new.officer")
 })
 
+test("password recovery uses the email OTP flow without an authenticated session", async () => {
+  const requests = []
+  globalThis.fetch = async (input, options) => {
+    const url = new URL(input)
+    const body = JSON.parse(options.body)
+    requests.push({ path: url.pathname, body, authorization: options.headers.Authorization })
+    if (url.pathname === "/api/auth/forgot-password") {
+      return Response.json({ status: "RESET_REQUESTED", expires_in_seconds: 300 })
+    }
+    if (url.pathname === "/api/auth/verify-password-reset-otp") {
+      return Response.json({
+        status: "OTP_VERIFIED",
+        reset_token: "short-lived-reset-grant",
+        expires_in_seconds: 300,
+      })
+    }
+    if (url.pathname === "/api/auth/reset-password") {
+      return Response.json({ status: "PASSWORD_RESET" })
+    }
+    throw new Error(`Unexpected request: ${url.pathname}`)
+  }
+
+  await api.requestPasswordReset(" person@example.test ")
+  const resetToken = await api.verifyPasswordResetOtp("person@example.test", "012345")
+  await api.resetPassword(resetToken, "NewPassword123!", "NewPassword123!")
+
+  assert.deepEqual(requests, [
+    {
+      path: "/api/auth/forgot-password",
+      body: { email: "person@example.test" },
+      authorization: undefined,
+    },
+    {
+      path: "/api/auth/verify-password-reset-otp",
+      body: { email: "person@example.test", otp: "012345" },
+      authorization: undefined,
+    },
+    {
+      path: "/api/auth/reset-password",
+      body: {
+        token: "short-lived-reset-grant",
+        new_password: "NewPassword123!",
+        confirm_password: "NewPassword123!",
+      },
+      authorization: undefined,
+    },
+  ])
+})
+
 test("planting report crop options come from the backend catalog", async () => {
   const crops = [{
     crop_id: "tomato",

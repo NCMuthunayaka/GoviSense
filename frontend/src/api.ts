@@ -787,6 +787,64 @@ export async function verifyOfficerRegistration(email: string, code: string): Pr
   }
 }
 
+async function postPasswordRecovery(
+  path: string,
+  payload: Record<string, string>,
+): Promise<Record<string, unknown>> {
+  const response = await fetch(apiUrl(path).toString(), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  const data: unknown = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const detail = data && typeof data === "object" && "detail" in data ? data.detail : null
+    const message = typeof detail === "string"
+      ? detail
+      : Array.isArray(detail)
+      ? detail.map((item) => item && typeof item === "object" && "msg" in item ? item.msg : "").filter(Boolean).join(" ")
+      : `Password recovery failed (HTTP ${response.status}).`
+    throw new Error(message)
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("Invalid password recovery response.")
+  }
+  return data as Record<string, unknown>
+}
+
+export async function requestPasswordReset(email: string): Promise<void> {
+  const data = await postPasswordRecovery("/api/auth/forgot-password", { email: email.trim() })
+  if (data.status !== "RESET_REQUESTED") {
+    throw new Error("The password recovery request could not be confirmed.")
+  }
+}
+
+export async function verifyPasswordResetOtp(email: string, otp: string): Promise<string> {
+  const data = await postPasswordRecovery("/api/auth/verify-password-reset-otp", {
+    email: email.trim(),
+    otp: otp.trim(),
+  })
+  if (data.status !== "OTP_VERIFIED" || typeof data.reset_token !== "string" || !data.reset_token) {
+    throw new Error("The reset code could not be verified.")
+  }
+  return data.reset_token
+}
+
+export async function resetPassword(
+  token: string,
+  newPassword: string,
+  confirmPassword: string,
+): Promise<void> {
+  const data = await postPasswordRecovery("/api/auth/reset-password", {
+    token,
+    new_password: newPassword,
+    confirm_password: confirmPassword,
+  })
+  if (data.status !== "PASSWORD_RESET") {
+    throw new Error("The password reset could not be confirmed.")
+  }
+}
+
 export interface PendingOfficerRegistration {
   username: string
   full_name: string | null

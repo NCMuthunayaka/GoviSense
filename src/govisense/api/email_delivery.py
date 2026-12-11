@@ -51,9 +51,9 @@ def send_officer_registration_code(
     _send_message(message, host, port, username, password, use_ssl, use_starttls)
 
 
-def send_password_reset_token(
+def send_password_reset_code(
     recipient: str,
-    reset_token: str,
+    reset_code: str,
     expires_in_minutes: int,
 ) -> None:
     host = os.getenv("SMTP_HOST", "").strip()
@@ -81,9 +81,9 @@ def send_password_reset_token(
     message["To"] = recipient
     message.set_content(
         "A password reset was requested for your GoviSense account.\n\n"
-        "Copy this one-time reset token into the GoviSense password reset form:\n\n"
-        f"{reset_token}\n\n"
-        f"The token expires in {expires_in_minutes} minutes and can only be used once. "
+        "Enter this one-time verification code in GoviSense:\n\n"
+        f"{reset_code}\n\n"
+        f"The code expires in {expires_in_minutes} minutes. "
         "If you did not request this, you can ignore this message."
     )
 

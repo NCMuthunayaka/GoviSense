@@ -37,7 +37,7 @@ from govisense.db.session import get_db
 from govisense.api.email_delivery import (
     EmailDeliveryError,
     send_officer_registration_code,
-    send_password_reset_token,
+    send_password_reset_code,
 )
 from govisense.db.models import (
     User,
@@ -65,6 +65,9 @@ ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
 REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
 RESET_TOKEN_EXPIRE_MINUTES = int(os.getenv("RESET_TOKEN_EXPIRE_MINUTES", "15"))
+PASSWORD_RESET_OTP_EXPIRE_MINUTES = int(os.getenv("PASSWORD_RESET_OTP_EXPIRE_MINUTES", "5"))
+PASSWORD_RESET_GRANT_EXPIRE_MINUTES = int(os.getenv("PASSWORD_RESET_GRANT_EXPIRE_MINUTES", "5"))
+PASSWORD_RESET_MAX_ATTEMPTS = int(os.getenv("PASSWORD_RESET_MAX_ATTEMPTS", "5"))
 AUTH_LOCKOUT_THRESHOLD = int(os.getenv("AUTH_LOCKOUT_THRESHOLD", "5"))
 AUTH_LOCKOUT_SECONDS = int(os.getenv("AUTH_LOCKOUT_SECONDS", "900"))
 OFFICER_REGISTRATION_CODE_EXPIRE_MINUTES = int(
@@ -111,13 +114,18 @@ class LogoutRequest(BaseModel):
 
 
 class ForgotPasswordRequest(BaseModel):
-    username: str = Field(..., min_length=1)
-    channel: str = Field(default="email")
+    email: str = Field(..., min_length=3, max_length=254)
+
+
+class VerifyPasswordResetOTPRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+    otp: str = Field(..., min_length=6, max_length=6)
 
 
 class ResetPasswordRequest(BaseModel):
     token: str = Field(..., min_length=1)
     new_password: str = Field(..., min_length=8, max_length=72)
+    confirm_password: str = Field(..., min_length=8, max_length=72)
 
 
 class ChangePasswordRequest(BaseModel):
@@ -282,6 +290,29 @@ def _get_or_create_security_state(db: Session, username: str) -> UserSecuritySta
     return state
 
 
+def _find_user_by_registered_email(db: Session, email: str) -> Optional[User]:
+    return (
+        db.query(User)
+        .outerjoin(
+            UserSecurityStateModel,
+            func.lower(UserSecurityStateModel.username) == func.lower(User.username),
+        )
+        .filter(
+            or_(
+                func.lower(User.username) == email,
+                func.lower(UserSecurityStateModel.officer_email) == email,
+            )
+        )
+        .first()
+    )
+
+
+def _clear_password_reset_otp(state: UserSecurityStateModel) -> None:
+    state.password_reset_otp_hash = None
+    state.password_reset_otp_expires_at = None
+    state.password_reset_otp_attempts = 0
+
+
 def _build_user_profile(db: Session, user: User) -> UserProfile:
     state = None
     try:
@@ -336,6 +367,11 @@ def _officer_registration_code_hash(email: str, code: str) -> str:
     return hmac.new(SECRET_KEY.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
+def _password_reset_otp_hash(username: str, otp: str) -> str:
+    message = f"password-reset:{username.strip().lower()}:{otp}".encode("utf-8")
+    return hmac.new(SECRET_KEY.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
 def create_access_token(
     data: Dict[str, Any],
     expires_delta: Optional[timedelta] = None,
@@ -370,10 +406,13 @@ def create_refresh_token(
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 
-def create_password_reset_token(username: str) -> tuple[str, str, datetime]:
+def create_password_reset_token(
+    username: str,
+    expires_minutes: int = RESET_TOKEN_EXPIRE_MINUTES,
+) -> tuple[str, str, datetime]:
     """Creates a signed short-lived password reset token with unique jti."""
     now = datetime.now(timezone.utc)
-    expire = now + timedelta(minutes=RESET_TOKEN_EXPIRE_MINUTES)
+    expire = now + timedelta(minutes=expires_minutes)
     jti = uuid.uuid4().hex
     token = jwt.encode(
         {
@@ -1034,60 +1073,117 @@ def forgot_password(
 ) -> Dict[str, Any]:
     """
     POST /api/auth/forgot-password
-    Sends a time-limited reset token to the account's registered email address.
+    Sends a short-lived reset code to the account's registered email address.
     """
-    if payload.channel.strip().lower() != "email":
-        raise HTTPException(status_code=400, detail="Only email password reset is supported.")
+    email = payload.email.strip().lower()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise HTTPException(status_code=422, detail="Enter a valid registered email address.")
+    if not os.getenv("SMTP_HOST", "").strip() or not os.getenv("SMTP_FROM", "").strip():
+        raise HTTPException(
+            status_code=503,
+            detail="Password recovery email is temporarily unavailable.",
+        )
 
-    username = payload.username.strip()
-    user = db.query(User).filter(func.lower(User.username) == username.strip().lower()).first()
-    email_delivery_enabled = _ENV == "production" or bool(os.getenv("SMTP_HOST", "").strip())
-    expires_in = RESET_TOKEN_EXPIRE_MINUTES * 60
-    reset_token: Optional[str] = None
+    user = _find_user_by_registered_email(db, email)
     if user and user.is_active:
         sec = _get_or_create_security_state(db, user.username)
-        recipient = (sec.officer_email or "").strip().lower()
-        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", recipient):
-            recipient = user.username.strip().lower()
-        has_recipient = bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", recipient))
-        if has_recipient or _ENV != "production":
-            reset_token, jti, expires_at = create_password_reset_token(user.username)
-            sec.reset_token_jti = jti
-            sec.reset_expires_at = expires_at
+        otp = f"{secrets.randbelow(1_000_000):06d}"
+        now = datetime.now(timezone.utc)
+        sec.password_reset_otp_hash = _password_reset_otp_hash(user.username, otp)
+        sec.password_reset_otp_expires_at = now + timedelta(
+            minutes=PASSWORD_RESET_OTP_EXPIRE_MINUTES
+        )
+        sec.password_reset_otp_attempts = 0
+        sec.reset_token_jti = None
+        sec.reset_expires_at = None
+        sec.updated_at = now
+        db.commit()
+
+        try:
+            send_password_reset_code(
+                email,
+                otp,
+                PASSWORD_RESET_OTP_EXPIRE_MINUTES,
+            )
+        except EmailDeliveryError as exc:
+            _clear_password_reset_otp(sec)
             sec.updated_at = datetime.now(timezone.utc)
             db.commit()
+            _logger.exception("Password reset email delivery failed.")
+            raise HTTPException(
+                status_code=503,
+                detail="Password recovery email is temporarily unavailable. Please try again later.",
+            ) from exc
 
-            if has_recipient and email_delivery_enabled:
-                try:
-                    send_password_reset_token(
-                        recipient,
-                        reset_token,
-                        RESET_TOKEN_EXPIRE_MINUTES,
-                    )
-                except EmailDeliveryError as exc:
-                    sec.reset_token_jti = None
-                    sec.reset_expires_at = None
-                    sec.updated_at = datetime.now(timezone.utc)
-                    db.commit()
-                    _logger.exception("Password reset email delivery failed.")
-                    raise HTTPException(
-                        status_code=503,
-                        detail="Password reset email is temporarily unavailable. Please try again later.",
-                    ) from exc
-
-    response: Dict[str, Any] = {
+    return {
         "status": "RESET_REQUESTED",
-        "channel": payload.channel,
-        "expires_in_seconds": expires_in,
-        "message": (
-            "If an active account with a registered email exists, reset instructions will be sent."
-            if email_delivery_enabled
-            else "If an active account exists, a time-limited password reset token has been generated."
-        ),
+        "expires_in_seconds": PASSWORD_RESET_OTP_EXPIRE_MINUTES * 60,
+        "message": "If an active account with that registered email exists, a reset code will be sent.",
     }
-    if _ENV != "production" and reset_token is not None:
-        response["reset_token"] = reset_token
-    return response
+
+
+@router.post("/verify-password-reset-otp")
+def verify_password_reset_otp(
+    payload: VerifyPasswordResetOTPRequest,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    email = payload.email.strip().lower()
+    otp = payload.otp.strip()
+    if not re.fullmatch(r"\d{6}", otp):
+        raise HTTPException(status_code=422, detail="Enter the 6-digit reset code.")
+
+    user = _find_user_by_registered_email(db, email)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=400, detail="The reset code is invalid or expired.")
+
+    sec = (
+        db.query(UserSecurityStateModel)
+        .filter(func.lower(UserSecurityStateModel.username) == user.username.strip().lower())
+        .with_for_update()
+        .first()
+    )
+    if sec is None or not sec.password_reset_otp_hash:
+        raise HTTPException(status_code=400, detail="The reset code is invalid or expired.")
+
+    now = datetime.now(timezone.utc)
+    expires_at = _as_utc(sec.password_reset_otp_expires_at)
+    if expires_at is None or expires_at <= now:
+        _clear_password_reset_otp(sec)
+        sec.updated_at = now
+        db.commit()
+        raise HTTPException(status_code=400, detail="The reset code is invalid or expired.")
+    if sec.password_reset_otp_attempts >= PASSWORD_RESET_MAX_ATTEMPTS:
+        _clear_password_reset_otp(sec)
+        sec.updated_at = now
+        db.commit()
+        raise HTTPException(status_code=429, detail="Too many incorrect codes. Request a new reset code.")
+
+    expected_hash = _password_reset_otp_hash(user.username, otp)
+    if not hmac.compare_digest(sec.password_reset_otp_hash, expected_hash):
+        sec.password_reset_otp_attempts += 1
+        if sec.password_reset_otp_attempts >= PASSWORD_RESET_MAX_ATTEMPTS:
+            _clear_password_reset_otp(sec)
+            sec.updated_at = now
+            db.commit()
+            raise HTTPException(status_code=429, detail="Too many incorrect codes. Request a new reset code.")
+        sec.updated_at = now
+        db.commit()
+        raise HTTPException(status_code=400, detail="The reset code is invalid or expired.")
+
+    reset_token, jti, grant_expires_at = create_password_reset_token(
+        user.username,
+        expires_minutes=PASSWORD_RESET_GRANT_EXPIRE_MINUTES,
+    )
+    _clear_password_reset_otp(sec)
+    sec.reset_token_jti = jti
+    sec.reset_expires_at = grant_expires_at
+    sec.updated_at = now
+    db.commit()
+    return {
+        "status": "OTP_VERIFIED",
+        "reset_token": reset_token,
+        "expires_in_seconds": PASSWORD_RESET_GRANT_EXPIRE_MINUTES * 60,
+    }
 
 
 @router.post("/reset-password")
@@ -1099,6 +1195,9 @@ def reset_password(
     POST /api/auth/reset-password
     Verifies a short-lived single-use reset token and updates password_hash.
     """
+    if payload.new_password != payload.confirm_password:
+        raise HTTPException(status_code=422, detail="Passwords do not match.")
+
     try:
         decoded = jwt.decode(payload.token, SECRET_KEY, algorithms=[ALGORITHM])
     except ExpiredSignatureError:
@@ -1130,6 +1229,7 @@ def reset_password(
     user.updated_at = now
     sec.reset_token_jti = None
     sec.reset_expires_at = None
+    _clear_password_reset_otp(sec)
     sec.failed_attempts = 0
     sec.locked_until = None
     sec.updated_at = now
@@ -1161,6 +1261,7 @@ def change_password(
     sec = _get_or_create_security_state(db, current_user.username)
     sec.reset_token_jti = None
     sec.reset_expires_at = None
+    _clear_password_reset_otp(sec)
     sec.failed_attempts = 0
     sec.locked_until = None
     sec.updated_at = now
@@ -1343,6 +1444,7 @@ def deactivate_account(
                 fp.consent_given = False
     sec.reset_token_jti = None
     sec.reset_expires_at = None
+    _clear_password_reset_otp(sec)
     sec.verification_code_hash = None
     sec.verification_expires_at = None
     sec.updated_at = now

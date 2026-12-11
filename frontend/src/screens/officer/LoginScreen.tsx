@@ -26,6 +26,7 @@ import {
   verifyOfficerRegistration,
   type AuthUser,
 } from "../../api"
+import { PasswordRecoveryDialog } from "./PasswordRecoveryDialog"
 
 export interface LoginScreenProps {
   onLogin: (role: "Officer" | "Admin" | "Farmer", user?: AuthUser) => void
@@ -42,6 +43,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
   const [password, setPassword] = useState("")
   const [verificationCode, setVerificationCode] = useState("")
   const [awaitingOfficerVerification, setAwaitingOfficerVerification] = useState(false)
+  const [showPasswordRecovery, setShowPasswordRecovery] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [toastNotification, setToastNotification] = useState<{ title: string; message: string } | null>(null)
@@ -416,6 +418,18 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
           )}
         </form>
 
+        {!awaitingOfficerVerification && mode === "signin" && (
+          <button
+            type="button"
+            className="auth-inline-toggle"
+            onClick={() => {
+              setErrorMessage(null)
+              setShowPasswordRecovery(true)
+            }}
+          >
+            Forgot password?
+          </button>
+        )}
         {!awaitingOfficerVerification && role !== "Admin" && (
           <button type="button" className="auth-inline-toggle" onClick={() => { setMode(mode === "signin" ? "signup" : "signin"); setErrorMessage(null) }}>
             {mode === "signin" ? "New to GoviSense? Create an account" : "Already have an account? Sign in"}
@@ -445,6 +459,12 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
           </small>
         </div>
       </div>
+      {showPasswordRecovery && (
+        <PasswordRecoveryDialog
+          initialEmail={email}
+          onClose={() => setShowPasswordRecovery(false)}
+        />
+      )}
     </div>
   )
 }

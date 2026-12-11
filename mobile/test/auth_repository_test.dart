@@ -117,4 +117,62 @@ void main() {
     );
     auth.dispose();
   });
+  test('uses the email OTP password recovery contract', () async {
+    final recoveryDio = Dio();
+    recoveryDio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          if (options.path == '/api/auth/forgot-password') {
+            expect(options.data, {'email': 'farmer@example.test'});
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                data: {'status': 'RESET_REQUESTED', 'expires_in_seconds': 300},
+              ),
+            );
+          } else if (options.path == '/api/auth/verify-password-reset-otp') {
+            expect(options.data, {
+              'email': 'farmer@example.test',
+              'otp': '012345',
+            });
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                data: {
+                  'status': 'OTP_VERIFIED',
+                  'reset_token': 'short-lived-reset-grant',
+                },
+              ),
+            );
+          } else {
+            expect(options.path, '/api/auth/reset-password');
+            expect(options.data, {
+              'token': 'short-lived-reset-grant',
+              'new_password': 'NewPassword123!',
+              'confirm_password': 'NewPassword123!',
+            });
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                data: {'status': 'PASSWORD_RESET'},
+              ),
+            );
+          }
+        },
+      ),
+    );
+    final auth = AuthRepository(dio: recoveryDio);
+    await auth.forgotPassword(' farmer@example.test ');
+    final resetToken = await auth.verifyPasswordResetOtp(
+      email: ' farmer@example.test ',
+      otp: '012345',
+    );
+    expect(resetToken, 'short-lived-reset-grant');
+    await auth.resetPassword(
+      token: resetToken,
+      newPassword: 'NewPassword123!',
+      confirmPassword: 'NewPassword123!',
+    );
+    auth.dispose();
+  });
 }

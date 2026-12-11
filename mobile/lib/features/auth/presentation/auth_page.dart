@@ -114,83 +114,98 @@ class _AuthPageState extends State<AuthPage> {
 
   Future<void> _showForgotPasswordDialog() async {
     final userCtrl = TextEditingController(text: _username.text.trim());
-    final tokenCtrl = TextEditingController();
+    final otpCtrl = TextEditingController();
     final newPassCtrl = TextEditingController();
+    final confirmPassCtrl = TextEditingController();
     String? statusMsg;
     String? dialogError;
+    String? resetToken;
     bool busy = false;
-    bool tokenRequested = false;
+    String step = 'email';
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Reset Password'),
+          title: const Text('Recover Password'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                TextField(
-                  controller: userCtrl,
-                  enabled: !busy,
-                  decoration: const InputDecoration(
-                    labelText: 'Username / email',
+                if (step == 'email')
+                  TextField(
+                    controller: userCtrl,
+                    enabled: !busy,
+                    keyboardType: TextInputType.emailAddress,
+                    decoration: const InputDecoration(
+                      labelText: 'Registered email',
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                OutlinedButton(
-                  onPressed: busy
-                      ? null
-                      : () async {
-                          if (userCtrl.text.trim().isEmpty) return;
-                          setDialogState(() {
-                            busy = true;
-                            dialogError = null;
-                          });
-                          try {
-                            final res = await AuthRepository.instance
-                                .forgotPassword(userCtrl.text);
-                            final preview = res['reset_token']?.toString();
-                            setDialogState(() {
-                              busy = false;
-                              tokenRequested = true;
-                              if (preview != null && preview.isNotEmpty) {
-                                tokenCtrl.text = preview;
-                              }
-                              statusMsg =
-                                  res['message']?.toString() ??
-                                  'Reset instructions issued (valid 15 min).';
-                            });
-                          } catch (e) {
-                            setDialogState(() {
-                              busy = false;
-                              dialogError = _messageFor(e);
-                            });
-                          }
-                        },
-                  child: const Text('Request Reset Token'),
-                ),
-                if (statusMsg != null) ...[
-                  const SizedBox(height: 8),
-                  Text(statusMsg!, style: const TextStyle(fontSize: 12)),
-                ],
-                if (tokenRequested || tokenCtrl.text.isNotEmpty) ...[
+                if (step == 'otp') ...[
+                  const Text(
+                    'If an account exists for this email, a 6-digit code has been sent. It expires in 5 minutes.',
+                  ),
                   const SizedBox(height: 10),
                   TextField(
-                    controller: tokenCtrl,
+                    controller: otpCtrl,
                     enabled: !busy,
-                    decoration: const InputDecoration(labelText: 'Reset token'),
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    decoration: const InputDecoration(
+                      labelText: '6-digit code',
+                    ),
                   ),
-                  const SizedBox(height: 10),
+                  TextButton(
+                    onPressed: busy
+                        ? null
+                        : () async {
+                            setDialogState(() {
+                              busy = true;
+                              dialogError = null;
+                            });
+                            try {
+                              await AuthRepository.instance.forgotPassword(
+                                userCtrl.text,
+                              );
+                              otpCtrl.clear();
+                              setDialogState(() {
+                                busy = false;
+                                statusMsg = 'If an account exists for this email, a new code has been sent.';
+                              });
+                            } catch (e) {
+                              setDialogState(() {
+                                busy = false;
+                                dialogError = _messageFor(e);
+                              });
+                            }
+                          },
+                    child: const Text('Resend code'),
+                  ),
+                ],
+                if (step == 'password') ...[
                   TextField(
                     controller: newPassCtrl,
                     enabled: !busy,
                     obscureText: true,
+                    autofillHints: const [AutofillHints.newPassword],
                     decoration: const InputDecoration(
-                      labelText: 'New password (min 8 chars)',
+                      labelText: 'New password (min 8 characters)',
                     ),
                   ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: confirmPassCtrl,
+                    enabled: !busy,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Confirm new password',
+                    ),
+                  ),
+                ],
+                if (statusMsg != null) ...[
+                  const SizedBox(height: 8),
+                  Text(statusMsg!, style: const TextStyle(fontSize: 12)),
                 ],
                 if (dialogError != null) ...[
                   const SizedBox(height: 8),
@@ -207,26 +222,69 @@ class _AuthPageState extends State<AuthPage> {
               onPressed: busy ? null : () => Navigator.pop(ctx),
               child: const Text('Cancel'),
             ),
-            if (tokenRequested || tokenCtrl.text.isNotEmpty)
-              FilledButton(
-                onPressed: busy
-                    ? null
-                    : () async {
-                        if (newPassCtrl.text.length < 8) {
-                          setDialogState(
-                            () => dialogError =
-                                'Password must be at least 8 characters.',
+            FilledButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setDialogState(() {
+                        busy = true;
+                        dialogError = null;
+                      });
+                      try {
+                        if (step == 'email') {
+                          await AuthRepository.instance.forgotPassword(
+                            userCtrl.text,
                           );
-                          return;
-                        }
-                        setDialogState(() {
-                          busy = true;
-                          dialogError = null;
-                        });
-                        try {
+                          setDialogState(() {
+                            busy = false;
+                            step = 'otp';
+                            statusMsg = 'If an account exists for this email, a 6-digit code has been sent.';
+                          });
+                        } else if (step == 'otp') {
+                          if (!RegExp(r'^\d{6}$')
+                              .hasMatch(otpCtrl.text.trim())) {
+                            setDialogState(() {
+                              busy = false;
+                              dialogError = 'Enter the 6-digit code.';
+                            });
+                            return;
+                          }
+                          resetToken = await AuthRepository.instance
+                              .verifyPasswordResetOtp(
+                                email: userCtrl.text,
+                                otp: otpCtrl.text,
+                              );
+                          setDialogState(() {
+                            busy = false;
+                            step = 'password';
+                            statusMsg = 'Email code verified.';
+                          });
+                        } else {
+                          if (newPassCtrl.text.length < 8) {
+                            setDialogState(() {
+                              busy = false;
+                              dialogError =
+                                  'Password must be at least 8 characters.';
+                            });
+                            return;
+                          }
+                          if (newPassCtrl.text != confirmPassCtrl.text) {
+                            setDialogState(() {
+                              busy = false;
+                              dialogError = 'Passwords do not match.';
+                            });
+                            return;
+                          }
+                          final token = resetToken;
+                          if (token == null) {
+                            throw const FormatException(
+                              'Verify the email code before resetting the password.',
+                            );
+                          }
                           await AuthRepository.instance.resetPassword(
-                            token: tokenCtrl.text,
+                            token: token,
                             newPassword: newPassCtrl.text,
+                            confirmPassword: confirmPassCtrl.text,
                           );
                           if (ctx.mounted) Navigator.pop(ctx);
                           if (mounted) {
@@ -238,22 +296,32 @@ class _AuthPageState extends State<AuthPage> {
                               ),
                             );
                           }
-                        } catch (e) {
-                          setDialogState(() {
-                            busy = false;
-                            dialogError = _messageFor(e);
-                          });
                         }
-                      },
-                child: Text(busy ? 'Resetting...' : 'Reset Password'),
+                      } catch (e) {
+                        setDialogState(() {
+                          busy = false;
+                          dialogError = _messageFor(e);
+                        });
+                      }
+                    },
+              child: Text(
+                busy
+                    ? 'Please wait...'
+                    : step == 'email'
+                    ? 'Send code'
+                    : step == 'otp'
+                    ? 'Verify code'
+                    : 'Reset password',
               ),
+            ),
           ],
         ),
       ),
     );
     userCtrl.dispose();
-    tokenCtrl.dispose();
+    otpCtrl.dispose();
     newPassCtrl.dispose();
+    confirmPassCtrl.dispose();
   }
 
   Future<void> _submit() async {
@@ -715,8 +783,7 @@ class _AuthPageState extends State<AuthPage> {
                                   : () {
                                       if (_username.text.trim().isEmpty) {
                                         setState(() {
-                                          _error =
-                                              'Enter your officer username/email first.';
+                                          _error = 'Enter your officer username/email first.';
                                         });
                                         return;
                                       }
