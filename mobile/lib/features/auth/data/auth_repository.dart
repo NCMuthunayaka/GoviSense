@@ -107,7 +107,6 @@ class AuthRepository extends ChangeNotifier {
     required String fullName,
     required String role,
     required String district,
-    String? contactEmail,
     bool termsAccepted = true,
     bool privacyAccepted = true,
   }) async {
@@ -119,7 +118,6 @@ class AuthRepository extends ChangeNotifier {
         'full_name': fullName.trim(),
         'role': role,
         'district': district,
-        if (role == 'officer') 'email': contactEmail?.trim(),
         'terms_accepted': termsAccepted,
         'privacy_accepted': privacyAccepted,
       },

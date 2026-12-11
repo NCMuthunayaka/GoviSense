@@ -36,7 +36,6 @@ class _AuthPageState extends State<AuthPage> {
   final _password = TextEditingController();
   final _confirmPassword = TextEditingController();
   final _fullName = TextEditingController();
-  final _officerEmail = TextEditingController();
   final _verificationCode = TextEditingController();
   bool _signUp = false;
   bool _awaitingOfficerCode = false;
@@ -85,7 +84,6 @@ class _AuthPageState extends State<AuthPage> {
     _password.dispose();
     _confirmPassword.dispose();
     _fullName.dispose();
-    _officerEmail.dispose();
     _verificationCode.dispose();
     super.dispose();
   }
@@ -274,7 +272,7 @@ class _AuthPageState extends State<AuthPage> {
     try {
       if (_awaitingOfficerCode) {
         await AuthRepository.instance.verifyOfficerRegistration(
-          email: _officerEmail.text,
+          email: _username.text,
           code: _verificationCode.text,
         );
         if (_username.text.trim().isEmpty || _password.text.isEmpty) {
@@ -301,7 +299,6 @@ class _AuthPageState extends State<AuthPage> {
           fullName: _fullName.text,
           role: _role,
           district: _district,
-          contactEmail: _role == 'officer' ? _officerEmail.text : null,
           termsAccepted: _termsAccepted,
           privacyAccepted: _termsAccepted,
         );
@@ -524,29 +521,6 @@ class _AuthPageState extends State<AuthPage> {
                                       () => _district = v ?? _district,
                                     ),
                             ),
-                            if (_role == 'officer') ...[
-                              const SizedBox(height: 14),
-                              TextFormField(
-                                controller: _officerEmail,
-                                enabled: !_loading,
-                                keyboardType: TextInputType.emailAddress,
-                                autofillHints: const [AutofillHints.email],
-                                decoration: const InputDecoration(
-                                  labelText:
-                                      'Contact email for verification code',
-                                  prefixIcon: Icon(Icons.email_outlined),
-                                ),
-                                validator: (v) {
-                                  final email = v?.trim() ?? '';
-                                  if (email.isEmpty ||
-                                      !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
-                                          .hasMatch(email)) {
-                                    return 'Enter a valid contact email';
-                                  }
-                                  return null;
-                                },
-                              ),
-                            ],
                           ],
                           const SizedBox(height: 14),
                           TextFormField(
@@ -563,6 +537,12 @@ class _AuthPageState extends State<AuthPage> {
                               if (value.isEmpty) return 'Enter your username';
                               if (_signUp && value.length < 3) {
                                 return 'At least 3 characters';
+                              }
+                              if (_signUp &&
+                                  _role == 'officer' &&
+                                  !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                                      .hasMatch(value)) {
+                                return 'Officers must use an email address';
                               }
                               return null;
                             },
@@ -686,27 +666,7 @@ class _AuthPageState extends State<AuthPage> {
                         ] else ...[
                           const SizedBox(height: 14),
                           const Text(
-                            'Your officer account must be approved by an administrator before the one-time email code can be used.',
-                          ),
-                          const SizedBox(height: 14),
-                          TextFormField(
-                            controller: _officerEmail,
-                            enabled: !_loading,
-                            keyboardType: TextInputType.emailAddress,
-                            autofillHints: const [AutofillHints.email],
-                            decoration: const InputDecoration(
-                              labelText: 'Contact email',
-                              prefixIcon: Icon(Icons.email_outlined),
-                            ),
-                            validator: (v) {
-                              final email = v?.trim() ?? '';
-                              if (email.isEmpty ||
-                                  !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
-                                      .hasMatch(email)) {
-                                return 'Enter a valid contact email';
-                              }
-                              return null;
-                            },
+                            'Your officer account must be approved before the one-time code is sent to the email used as your username.',
                           ),
                           const SizedBox(height: 14),
                           TextFormField(
@@ -752,13 +712,21 @@ class _AuthPageState extends State<AuthPage> {
                             child: TextButton(
                               onPressed: _loading
                                   ? null
-                                  : () => setState(() {
-                                      _role = 'officer';
-                                      _awaitingOfficerCode = true;
-                                      _officerEmail.clear();
-                                      _verificationCode.clear();
-                                      _error = null;
-                                    }),
+                                  : () {
+                                      if (_username.text.trim().isEmpty) {
+                                        setState(() {
+                                          _error =
+                                              'Enter your officer username/email first.';
+                                        });
+                                        return;
+                                      }
+                                      setState(() {
+                                        _role = 'officer';
+                                        _awaitingOfficerCode = true;
+                                        _verificationCode.clear();
+                                        _error = null;
+                                      });
+                                    },
                               child: const Text(
                                 'Have an approved officer account? Verify your email code',
                               ),

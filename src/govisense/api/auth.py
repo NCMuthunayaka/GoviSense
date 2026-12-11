@@ -30,7 +30,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, status, Request
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, ExpiredSignatureError, jwt
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from govisense.db.session import get_db
@@ -694,9 +694,9 @@ def register(
 
     officer_email: Optional[str] = None
     if role == "officer":
-        officer_email = (payload.email or "").strip().lower()
+        officer_email = (payload.email or "").strip().lower() or username.lower()
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", officer_email):
-            raise HTTPException(status_code=422, detail="A valid contact email is required for officer registration")
+            raise HTTPException(status_code=422, detail="Officers must use a valid email address as their username")
         existing_email = (
             db.query(UserSecurityStateModel)
             .filter(
@@ -770,12 +770,15 @@ def verify_officer_registration(
     payload: OfficerCodeVerificationRequest,
     db: Session = Depends(get_db),
 ) -> Dict[str, str]:
-    email = payload.email.strip().lower()
+    identifier = payload.email.strip().lower()
     state = (
         db.query(UserSecurityStateModel)
         .filter(
             UserSecurityStateModel.officer_approval_required.is_(True),
-            func.lower(UserSecurityStateModel.officer_email) == email,
+            or_(
+                func.lower(UserSecurityStateModel.officer_email) == identifier,
+                UserSecurityStateModel.username == identifier,
+            ),
         )
         .first()
     )
@@ -792,6 +795,7 @@ def verify_officer_registration(
     ):
         raise HTTPException(status_code=400, detail="The registration code is expired or unavailable. Ask an administrator to resend it.")
 
+    email = (state.officer_email or "").strip().lower()
     expected_hash = _officer_registration_code_hash(email, payload.code)
     if not hmac.compare_digest(state.officer_registration_code_hash, expected_hash):
         state.officer_registration_code_attempts += 1

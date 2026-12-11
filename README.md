@@ -184,10 +184,16 @@ dashboard supports officer, administrator, and farmer views.
 
 New officer registrations remain pending until an administrator approves them.
 After approval, the API emails a one-time verification code to the contact
-email entered at registration; the officer must verify that code before signing
-in. Password-reset tokens are also emailed and expire after 15 minutes. A reset
-email is sent to the officer contact email or, for other accounts, to the
-username if it is an email address.
+email used as the officer's username at registration; the officer must verify
+that code before signing in. Farmers sign up with one username/email field and
+do not need email verification. Password-reset tokens are emailed and expire
+after 15 minutes. A reset email is sent to the officer email or, for other
+accounts, to the username if it is an email address.
+
+Officer email verification uses the same email entered as the account username;
+no separate contact-email field or database migration is needed. The existing
+`user_security_state.officer_email` column stores it for approval and code
+verification.
 
 Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, and any required SMTP
 credentials in local `.env` and as Railway service variables. For Amazon SES,

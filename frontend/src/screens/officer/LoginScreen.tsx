@@ -39,7 +39,6 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
   const [confirmPassword, setConfirmPassword] = useState("")
   const [showPassword, setShowPassword] = useState(false)
   const [email, setEmail] = useState("")
-  const [contactEmail, setContactEmail] = useState("")
   const [password, setPassword] = useState("")
   const [verificationCode, setVerificationCode] = useState("")
   const [awaitingOfficerVerification, setAwaitingOfficerVerification] = useState(false)
@@ -74,12 +73,12 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
 
     if (awaitingOfficerVerification) {
       if (!/^\d{6}$/.test(verificationCode.trim())) {
-        setErrorMessage("Enter the 6-digit code sent to your contact email.")
+        setErrorMessage("Enter the 6-digit code sent to the email used as your username.")
         return
       }
       setIsLoading(true)
       try {
-        await verifyOfficerRegistration(contactEmail, verificationCode)
+        await verifyOfficerRegistration(email, verificationCode)
         if (!email.trim() || !password) {
           setAwaitingOfficerVerification(false)
           setMode("signin")
@@ -126,17 +125,17 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
       setToastNotification({ title: "Password Too Short", message: msg })
       return
     }
-    if (mode === "signup" && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(contactEmail.trim())) {
-      const msg = "Enter a valid contact email for the officer verification code."
+    if (mode === "signup" && role === "Officer" && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) {
+      const msg = "Officers must use an email address as their username."
       setErrorMessage(msg)
-      setToastNotification({ title: "Contact Email Required", message: msg })
+      setToastNotification({ title: "Email Username Required", message: msg })
       return
     }
 
     setIsLoading(true)
     try {
       const res = mode === "signup"
-        ? await registerUser({ full_name: fullName, role: "officer", district, username: email, password, email: contactEmail })
+        ? await registerUser({ full_name: fullName, role: "officer", district, username: email, password })
         : await loginUser(email, password, role)
       if (res.pending) {
         setAwaitingOfficerVerification(true)
@@ -285,20 +284,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
         <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
           {awaitingOfficerVerification ? (
             <>
-              <p role="status">Your officer account must be approved by an administrator before the one-time email code can be used.</p>
-              <label className="login-field">
-                <span>Contact email</span>
-                <div className="auth-input-shell">
-                  <Mail size={16} aria-hidden="true" />
-                  <input
-                    type="email"
-                    required
-                    value={contactEmail}
-                    onChange={(event) => setContactEmail(event.target.value)}
-                    autoComplete="email"
-                  />
-                </div>
-              </label>
+              <p role="status">Your officer account must be approved before the one-time code is sent to the email used as your username.</p>
               <label className="login-field">
                 <span>6-digit email verification code</span>
                 <div className="auth-input-shell">
@@ -372,24 +358,8 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
               </div>
             </label>
           )}
-          {mode === "signup" && (
-            <label className="login-field">
-              <span>Contact email for verification code</span>
-              <div className="auth-input-shell">
-                <Mail size={16} aria-hidden="true" />
-                <input
-                  type="email"
-                  required
-                  value={contactEmail}
-                  onChange={(event) => setContactEmail(event.target.value)}
-                  placeholder="name@agriculture.gov.lk"
-                  autoComplete="email"
-                />
-              </div>
-            </label>
-          )}
           <label className="login-field">
-            <span>{mode === "signup" ? "Username" : "Username / email"}</span>
+            <span>Username / email</span>
             <div className="auth-input-shell">
               <Mail size={16} aria-hidden="true" />
               <input
@@ -401,7 +371,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
                   if (errorMessage) setErrorMessage(null)
                   if (hasPasswordError) setHasPasswordError(false)
                 }}
-                placeholder="name@agriculture.gov.lk"
+                placeholder={role === "Officer" ? "name@agriculture.gov.lk" : "Username or email"}
                 autoComplete="username"
               />
             </div>
@@ -456,8 +426,11 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
             type="button"
             className="auth-inline-toggle"
             onClick={() => {
+              if (!email.trim()) {
+                setErrorMessage("Enter your officer username/email first.")
+                return
+              }
               setAwaitingOfficerVerification(true)
-              setContactEmail("")
               setVerificationCode("")
               setErrorMessage(null)
             }}

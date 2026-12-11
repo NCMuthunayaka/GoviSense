@@ -69,10 +69,12 @@ test("support contact is read from the backend status endpoint", async () => {
   })
 })
 
-test("officer registration returns a pending approval state without saving a session", async () => {
+test("officer registration uses its username email and returns pending without saving a session", async () => {
   globalThis.fetch = async (input, options) => {
     assert.equal(new URL(input).pathname, "/api/auth/register")
-    assert.equal(JSON.parse(options.body).email, "contact@example.test")
+    const body = JSON.parse(options.body)
+    assert.equal(body.username, "contact@example.test")
+    assert.equal(Object.hasOwn(body, "email"), false)
     return Response.json({
       status: "pending_admin_approval",
       message: "Waiting for administrator approval.",
@@ -82,9 +84,8 @@ test("officer registration returns a pending approval state without saving a ses
     full_name: "New Officer",
     role: "officer",
     district: "Anuradhapura",
-    username: "new.officer",
+    username: "contact@example.test",
     password: "secure-password",
-    email: "contact@example.test",
   })
   assert.equal(result.success, true)
   assert.equal(result.pending, true)

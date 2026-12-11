@@ -188,8 +188,8 @@ def test_login_success_officer():
 
 def test_officer_registration_requires_admin_approval_and_email_code():
     suffix = uuid.uuid4().hex[:8]
-    username = f"pending_officer_{suffix}"
-    email = f"officer_{suffix}@example.test"
+    username = f"officer_{suffix}@example.test"
+    email = username
     admin_username = f"test_admin_{suffix}"
     admin_password = "AdminSecret123!"
 
@@ -212,7 +212,6 @@ def test_officer_registration_requires_admin_approval_and_email_code():
             "full_name": "Pending Test Officer",
             "role": "officer",
             "district": "Anuradhapura",
-            "email": email,
         },
     )
     assert registration.status_code == 201
@@ -265,6 +264,24 @@ def test_officer_registration_requires_admin_approval_and_email_code():
         json={"email": email, "code": code},
     )
     assert reused_code.status_code == 400
+
+
+def test_farmer_registration_does_not_require_email_verification():
+    username = f"farmer_{uuid.uuid4().hex[:8]}"
+    registration = client.post(
+        "/api/auth/register",
+        json={
+            "username": username,
+            "password": "FarmerSecret123!",
+            "full_name": "Test Farmer",
+            "role": "farmer",
+            "district": "Anuradhapura",
+        },
+    )
+
+    assert registration.status_code == 201
+    assert "access_token" in registration.json()
+    assert registration.json()["user"]["role"] == "farmer"
 
 
 def test_login_invalid_password():

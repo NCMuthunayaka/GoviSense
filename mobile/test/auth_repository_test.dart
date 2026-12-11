@@ -69,7 +69,8 @@ void main() {
         InterceptorsWrapper(
           onRequest: (options, handler) {
             expect(options.path, '/api/auth/register');
-            expect(options.data['email'], 'officer@example.com');
+            expect(options.data['username'], 'officer@example.com');
+            expect(options.data.containsKey('email'), isFalse);
             handler.resolve(
               Response(
                 requestOptions: options,
@@ -82,12 +83,11 @@ void main() {
       );
       final auth = AuthRepository(dio: pendingDio);
       final signedIn = await auth.register(
-        username: 'officer',
+        username: 'officer@example.com',
         password: 'secure-password',
         fullName: 'New Officer',
         role: 'officer',
         district: 'Anuradhapura',
-        contactEmail: 'officer@example.com',
       );
       expect(signedIn, isFalse);
       expect(auth.authenticated, isFalse);

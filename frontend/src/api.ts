@@ -740,7 +740,6 @@ export async function registerUser(payload: {
   district: string
   username: string
   password: string
-  email?: string
 }): Promise<LoginResult> {
   try {
     const res = await fetch(apiUrl("/api/auth/register").toString(), {
