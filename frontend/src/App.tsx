@@ -167,16 +167,18 @@ export default function App() {
       )}
       {view === "officer" && (
         <OfficerScreen
+          key="officer"
           view={view}
           setView={handleSetView}
-          initialRole="Officer"
-          initialPage="Overview"
+          initialRole={authUser.role === "Admin" ? "Admin" : "Officer"}
+          initialPage={authUser.role === "Admin" ? "Officer approvals" : "Overview"}
           authenticatedUser={authUser}
           onLogout={handleLogout}
         />
       )}
       {view === "admin" && (
         <OfficerScreen
+          key="admin"
           view={view}
           setView={handleSetView}
           initialRole="Admin"

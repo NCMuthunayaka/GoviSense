@@ -6,7 +6,11 @@ import {
   type PendingOfficerRegistration,
 } from "../../api"
 
-export function OfficerApprovalsScreen() {
+export function OfficerApprovalsScreen({
+  onCountChange,
+}: {
+  onCountChange?: (count: number) => void
+} = {}) {
   const [registrations, setRegistrations] =
     useState<PendingOfficerRegistration[]>([])
 
@@ -16,13 +20,17 @@ export function OfficerApprovalsScreen() {
 
   const [error, setError] = useState<string | null>(null)
 
+  const [notice, setNotice] = useState<string | null>(null)
+
   const loadRegistrations = useCallback(async () => {
     setLoading(true)
 
     setError(null)
 
     try {
-      setRegistrations(await fetchPendingOfficerRegistrations())
+      const items = await fetchPendingOfficerRegistrations()
+      setRegistrations(items)
+      onCountChange?.(items.length)
     } catch (loadError) {
       setError(
         loadError instanceof Error
@@ -32,20 +40,23 @@ export function OfficerApprovalsScreen() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [onCountChange])
 
   useEffect(() => {
     void loadRegistrations()
   }, [loadRegistrations])
 
-  const handleApproval = async (username: string) => {
-    setBusyUsername(username)
+  const handleApproval = async (registration: PendingOfficerRegistration) => {
+    setBusyUsername(registration.username)
 
     setError(null)
+    setNotice(null)
 
     try {
-      await approveOfficerRegistration(username)
-
+      await approveOfficerRegistration(registration.username)
+      setNotice(
+        `Verification code sent to ${registration.email || registration.username}.`,
+      )
       await loadRegistrations()
     } catch (approvalError) {
       setError(
@@ -79,6 +90,20 @@ export function OfficerApprovalsScreen() {
         </button>
       </header>
 
+      {notice && (
+        <div
+          className="alert-banner"
+          role="status"
+          style={{
+            background: "rgba(16, 185, 129, 0.12)",
+            borderColor: "rgba(16, 185, 129, 0.35)",
+            color: "var(--primary)",
+          }}
+        >
+          {notice}
+        </div>
+      )}
+
       {error && (
         <div className="alert-banner" role="alert">
           {error}
@@ -88,6 +113,10 @@ export function OfficerApprovalsScreen() {
       <div className="panel" style={{ padding: 20 }}>
         {loading ? (
           <p role="status">Loading officer registrations...</p>
+        ) : error && registrations.length === 0 ? (
+          <p>
+            Unable to load pending officer registrations right now. Click Refresh to try again.
+          </p>
         ) : registrations.length === 0 ? (
           <p>
             No officer registrations are waiting for approval or email
@@ -134,7 +163,7 @@ export function OfficerApprovalsScreen() {
                   type="button"
                   className="button button--primary"
                   disabled={busyUsername !== null}
-                  onClick={() => void handleApproval(registration.username)}
+                  onClick={() => void handleApproval(registration)}
                 >
                   {busyUsername === registration.username
                     ? "Sending..."

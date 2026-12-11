@@ -56,6 +56,7 @@ import { SimulationScreen } from "./SimulationScreen"
 import {
   logDecisionActionApi,
   fetchServerIdentity,
+  fetchPendingOfficerRegistrations,
   getStoredAuthUser,
   logoutUser,
   useAlerts,
@@ -126,6 +127,8 @@ export function OfficerScreen({
   const { data: forecastData, loading: forecastLoading, error: forecastError, refetch: reloadForecasts } = useLatestForecasts()
   const isLiveApi = forecastData?.isLive === true
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => authenticatedUser ?? getStoredAuthUser())
+  const isAdmin = currentRole === "Admin" || currentUser?.role === "Admin"
+  const [pendingApprovalsCount, setPendingApprovalsCount] = useState<number>(0)
 
   useEffect(() => {
     setCurrentRole(initialRole)
@@ -136,6 +139,19 @@ export function OfficerScreen({
       setCurrentUser(authenticatedUser)
     }
   }, [authenticatedUser])
+
+  useEffect(() => {
+    if (!isAdmin) return
+    let active = true
+    fetchPendingOfficerRegistrations()
+      .then((items) => {
+        if (active) setPendingApprovalsCount(items.length)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [isAdmin])
 
   const handleSignOut = async () => {
     setProfileOpen(false)
@@ -214,12 +230,15 @@ export function OfficerScreen({
           </div>
           <div>
             <strong>GoviSense</strong>
-            <span>{currentRole === "Admin" ? "Admin Portal · Data Catalogue" : "Planning intelligence"}</span>
+            <span>{isAdmin ? "Admin Portal · Approvals & Data" : "Planning intelligence"}</span>
           </div>
         </div>
         <nav aria-label="Officer navigation">
-          <span className="nav-caption">Workspace</span>
-          {officerNav.filter(([label]) => label !== "Officer approvals" || currentRole === "Admin").map(([label, Icon]) => (
+          <span className="nav-caption">{isAdmin ? "Admin Workspace" : "Workspace"}</span>
+          {[
+            ...(isAdmin ? ([["Officer approvals", UserRound]] as const) : []),
+            ...officerNav.filter(([label]) => label !== "Officer approvals"),
+          ].map(([label, Icon]) => (
             <button
               className={cx("nav-item", page === label && "nav-item--active")}
               type="button"
@@ -231,7 +250,27 @@ export function OfficerScreen({
             >
               <Icon size={18} />
               <span>{label}</span>
-              {page === label && <span className="nav-item__dot" />}
+              {label === "Officer approvals" && pendingApprovalsCount > 0 && (
+                <span
+                  style={{
+                    marginLeft: "auto",
+                    background: "var(--primary)",
+                    color: "#fff",
+                    borderRadius: "999px",
+                    fontSize: "10px",
+                    fontWeight: 700,
+                    minWidth: "18px",
+                    height: "18px",
+                    padding: "0 5px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  {pendingApprovalsCount}
+                </span>
+              )}
+              {page === label && label !== "Officer approvals" && <span className="nav-item__dot" />}
             </button>
           ))}
         </nav>
@@ -351,6 +390,20 @@ export function OfficerScreen({
             </div>
           </div>
           <div className="topbar-actions">
+            {isAdmin && (
+              <Button
+                variant={page === "Officer approvals" ? "primary" : "secondary"}
+                icon={UserRound}
+                onClick={() => {
+                  setPage("Officer approvals")
+                  setScreenState("ready")
+                }}
+              >
+                {pendingApprovalsCount > 0
+                  ? `Officer approvals (${pendingApprovalsCount})`
+                  : "Officer approvals"}
+              </Button>
+            )}
             <label className="state-preview">
               <span>Preview state</span>
               <select
@@ -425,8 +478,8 @@ export function OfficerScreen({
                 }
               }}
             />
-          ) : page === "Officer approvals" && currentRole === "Admin" ? (
-            <OfficerApprovalsScreen />
+          ) : page === "Officer approvals" && isAdmin ? (
+            <OfficerApprovalsScreen onCountChange={setPendingApprovalsCount} />
           ) : page === "Overview" ? (
             forecastLoading || forecastError || !currentApiCropData ? (
               <ApiDataState loading={forecastLoading} error={forecastError} empty={!currentApiCropData} onRetry={reloadForecasts} />

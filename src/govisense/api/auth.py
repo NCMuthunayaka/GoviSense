@@ -857,6 +857,7 @@ def list_pending_officer_registrations(
     _admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> List[PendingOfficerReview]:
+    _ensure_tables(db)
     rows = (
         db.query(User, UserSecurityStateModel)
         .join(
@@ -869,7 +870,11 @@ def list_pending_officer_registrations(
             UserSecurityStateModel.officer_approval_required.is_(True),
             UserSecurityStateModel.officer_verified.is_(False),
         )
-        .order_by(UserSecurityStateModel.officer_approved.asc(), User.id.asc())
+        .order_by(
+            UserSecurityStateModel.officer_approved.asc(),
+            User.created_at.asc(),
+            User.user_id.asc(),
+        )
         .all()
     )
     return [
