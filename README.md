@@ -186,23 +186,26 @@ New officer registrations remain pending until an administrator approves them.
 After approval, the API emails a one-time verification code to the contact
 email used as the officer's username at registration; the officer must verify
 that code before signing in. Farmers sign up with one username/email field and
-do not need email verification. Password-reset tokens are emailed and expire
-after 15 minutes. A reset email is sent to the officer email or, for other
-accounts, to the username if it is an email address.
+do not need email verification. Password-reset codes are emailed and expire
+after five minutes. A reset email is sent to the registered email address,
+and each reset code can only be used once. Officer registration codes are also
+emailed to the officer's registered contact address.
 
 Officer email verification uses the same email entered as the account username;
 no separate contact-email field or database migration is needed. The existing
 `user_security_state.officer_email` column stores it for approval and code
 verification.
 
-Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, and any required SMTP
-credentials in local `.env` and as Railway service variables. For Amazon SES,
-use `email-smtp.<region>.amazonaws.com`, an SES-generated SMTP username and
-password (not AWS access keys), and a verified sender address. SES sandbox
-accounts can only send to verified recipients; request production access for
-general delivery. For an SSL-only SMTP provider, set `SMTP_USE_SSL=true` and
-`SMTP_USE_TLS=false`. Email delivery cannot work until a reachable SMTP server
-and sender address are configured.
+Configure `RESEND_API_KEY` and `EMAIL_FROM` in local `.env` and as Railway
+service variables to send account emails through Resend. The sender domain
+must be verified in Resend. When `RESEND_API_KEY` is set, the backend uses
+Resend and reports delivery errors instead of silently falling back to SMTP.
+If Resend is not configured, the backend supports SMTP using `SMTP_HOST`,
+`SMTP_PORT`, `SMTP_FROM`, and optional `SMTP_USERNAME` / `SMTP_PASSWORD`.
+For Amazon SES SMTP, use `email-smtp.<region>.amazonaws.com` and SES-generated
+SMTP credentials (not AWS access keys). SES sandbox accounts can only send to
+verified recipients; request production access for general delivery. For an
+SSL-only SMTP provider, set `SMTP_USE_SSL=true` and `SMTP_USE_TLS=false`.
 
 ### Docker Compose
 

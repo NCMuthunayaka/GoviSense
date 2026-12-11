@@ -36,6 +36,7 @@ from sqlalchemy.orm import Session
 from govisense.db.session import get_db
 from govisense.api.email_delivery import (
     EmailDeliveryError,
+    is_email_delivery_configured,
     send_officer_registration_code,
     send_password_reset_code,
 )
@@ -1078,7 +1079,7 @@ def forgot_password(
     email = payload.email.strip().lower()
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         raise HTTPException(status_code=422, detail="Enter a valid registered email address.")
-    if not os.getenv("SMTP_HOST", "").strip() or not os.getenv("SMTP_FROM", "").strip():
+    if not is_email_delivery_configured():
         raise HTTPException(
             status_code=503,
             detail="Password recovery email is temporarily unavailable.",
