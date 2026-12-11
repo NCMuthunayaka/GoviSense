@@ -101,6 +101,12 @@ class _AuthPageState extends State<AuthPage> {
     if (e is StateError) return e.message.toString();
     if (e is FormatException) return e.message;
     if (e is DioException) {
+      if (e.response?.statusCode == 401) {
+        return 'Username or password is incorrect. Check your details and try again.';
+      }
+      if (e.response?.statusCode == 403) {
+        return 'This account is not permitted to sign in yet. Check its approval status.';
+      }
       final data = e.response?.data;
       if (data is Map) {
         final detail = data['detail'];
@@ -450,7 +456,13 @@ class _AuthPageState extends State<AuthPage> {
         context.go(AuthRepository.instance.home);
       }
     } catch (e) {
-      if (mounted) setState(() => _error = _messageFor(e));
+      if (mounted) {
+        final message = _messageFor(e);
+        setState(() => _error = message);
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(message)));
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
