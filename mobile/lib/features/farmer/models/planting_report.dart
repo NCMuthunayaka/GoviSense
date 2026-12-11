@@ -28,6 +28,8 @@ class PlantingReport {
     this.pseudonymousId = '',
     this.season = 'Maha 2026',
     this.notes,
+    this.recommendedCropId,
+    this.reason,
   }) : clientId = clientId ?? id;
 
   final String clientId;
@@ -44,6 +46,7 @@ class PlantingReport {
   final String timestamp;
   final String receiptHash;
   final String status;
+
   /// Exact reconciliation state: 'saved_locally' | 'sending' | 'verified' | 'failed'
   final String syncState;
   final String? lastError;
@@ -81,6 +84,8 @@ class PlantingReport {
   final String pseudonymousId;
   final String season;
   final String? notes;
+  final String? recommendedCropId;
+  final String? reason;
 
   double get effectiveActualHa => actualAreaHa ?? (areaAcres * 0.404686);
   double get effectivePlannedHa => plannedAreaHa ?? (areaAcres * 0.404686);
@@ -112,6 +117,8 @@ class PlantingReport {
     String? pseudonymousId,
     String? season,
     String? notes,
+    String? recommendedCropId,
+    String? reason,
   }) {
     return PlantingReport(
       clientId: clientId,
@@ -140,6 +147,8 @@ class PlantingReport {
       pseudonymousId: pseudonymousId ?? this.pseudonymousId,
       season: season ?? this.season,
       notes: notes ?? this.notes,
+      recommendedCropId: recommendedCropId ?? this.recommendedCropId,
+      reason: reason ?? this.reason,
     );
   }
 
@@ -170,6 +179,14 @@ class PlantingReport {
     'pseudonymous_id': pseudonymousId,
     'season': season,
     'notes': notes,
+    'recommended_crop_shown': recommendedCropId,
+    'followed_recommendation': recommendedCropId == null
+        ? null
+        : (_normalizeCropIdForBackend(cropId) ==
+                  _normalizeCropIdForBackend(recommendedCropId!)
+              ? 'yes'
+              : 'no'),
+    'reason': reason,
   };
 
   factory PlantingReport.fromJson(Map<String, dynamic> json) {
@@ -187,7 +204,9 @@ class PlantingReport {
         ((actualHa ?? plannedHa ?? 0.0) / 0.404686);
     final rawCrop = json['crop_id']?.toString() ?? '';
     return PlantingReport(
-      clientId: json['client_id']?.toString() ?? (rid.isNotEmpty ? rid : 'LOCAL-RESTORED'),
+      clientId:
+          json['client_id']?.toString() ??
+          (rid.isNotEmpty ? rid : 'LOCAL-RESTORED'),
       id: rid,
       cropId: rawCrop,
       cropNameEn: json['crop_name_en']?.toString() ?? rawCrop,
@@ -200,8 +219,7 @@ class PlantingReport {
           (json['irrigation_type'] ?? json['irrigation_code'])?.toString() ??
           'irrigated',
       seedSource: json['seed_source']?.toString() ?? 'Certified DOA Seed',
-      timestamp:
-          (json['timestamp'] ?? json['submitted_at'])?.toString() ?? '',
+      timestamp: (json['timestamp'] ?? json['submitted_at'])?.toString() ?? '',
       receiptHash: hash,
       status: verified ? 'verified' : (json['status']?.toString() ?? 'pending'),
       syncState:
@@ -218,6 +236,8 @@ class PlantingReport {
       pseudonymousId: json['pseudonymous_id']?.toString() ?? '',
       season: json['season']?.toString() ?? 'Maha 2026',
       notes: json['notes']?.toString(),
+      recommendedCropId: json['recommended_crop_shown']?.toString(),
+      reason: json['reason']?.toString(),
     );
   }
 
@@ -235,6 +255,16 @@ class PlantingReport {
       'notes':
           notes ??
           'Self-reported planting declaration. Seed source: $seedSource',
+      'recommended_crop_shown': recommendedCropId == null
+          ? null
+          : _normalizeCropIdForBackend(recommendedCropId!),
+      'followed_recommendation': recommendedCropId == null
+          ? null
+          : (_normalizeCropIdForBackend(cropId) ==
+                    _normalizeCropIdForBackend(recommendedCropId!)
+                ? 'yes'
+                : 'no'),
+      'reason': reason,
     };
   }
 

@@ -46,6 +46,8 @@ class _FarmerPageState extends State<FarmerPage> {
   double _reportedAreaAcres = 1.5;
   String _selectedIrrigation = 'Minor Tank';
   String _selectedSeedSource = 'Certified DOA Seed';
+  final TextEditingController _plantingReasonController =
+      TextEditingController();
   bool _isSuccessView = false;
   DateTime _plantingDate = DateTime.now();
 
@@ -91,7 +93,9 @@ class _FarmerPageState extends State<FarmerPage> {
   }
 
   Future<void> _restorePlantingDraft() async {
-    final draft = await OfflineQueueStore.instance.loadFormDraft('planting_wizard');
+    final draft = await OfflineQueueStore.instance.loadFormDraft(
+      'planting_wizard',
+    );
     if (draft != null && mounted) {
       setState(() {
         final cid = draft['crop_id']?.toString();
@@ -128,6 +132,7 @@ class _FarmerPageState extends State<FarmerPage> {
     _repo.removeListener(_onRepoUpdated);
     _harvestOutcomeController.dispose();
     _salePriceController.dispose();
+    _plantingReasonController.dispose();
     super.dispose();
   }
 
@@ -259,7 +264,10 @@ class _FarmerPageState extends State<FarmerPage> {
                         ? '${_repo.profile.district} District'
                         : 'Anuradhapura District',
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 11, color: AppTheme.neutral600),
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: AppTheme.neutral600,
+                    ),
                   ),
                 ],
               ),
@@ -786,7 +794,7 @@ class _FarmerPageState extends State<FarmerPage> {
                 Text(
                   !_repo.recommendationMeta!.dataAvailable
                       ? (_repo.recommendationMeta!.message ??
-                          'Recommendations stopped: verified model or data unavailable.')
+                            'Recommendations stopped: verified model or data unavailable.')
                       : 'As of ${_repo.recommendationMeta!.asOf} · Cutoff ${_repo.recommendationMeta!.modelCutoff.isEmpty ? 'current' : _repo.recommendationMeta!.modelCutoff} · Model ${_repo.recommendationMeta!.modelVersion}',
                   style: const TextStyle(
                     fontSize: 10,
@@ -971,7 +979,9 @@ class _FarmerPageState extends State<FarmerPage> {
                           borderRadius: BorderRadius.circular(6),
                         ),
                         child: LocalizedText(
-                          !crop.hasSpiData ? 'Market forecast unavailable' : crop.risk == MarketRisk.balanced
+                          !crop.hasSpiData
+                              ? 'Market forecast unavailable'
+                              : crop.risk == MarketRisk.balanced
                               ? 'Balanced'
                               : crop.risk == MarketRisk.shortage
                               ? 'High Demand'
@@ -1284,14 +1294,16 @@ class _FarmerPageState extends State<FarmerPage> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: ElevatedButton(
-                        onPressed: crop.stopRuleTriggered ? null : () {
-                          setState(() {
-                            _selectedCropId = crop.id;
-                            _selectedIndex = 2; // Jump to report wizard
-                            _reportStep = 2;
-                            _isSuccessView = false;
-                          });
-                        },
+                        onPressed: crop.stopRuleTriggered
+                            ? null
+                            : () {
+                                setState(() {
+                                  _selectedCropId = crop.id;
+                                  _selectedIndex = 2; // Jump to report wizard
+                                  _reportStep = 2;
+                                  _isSuccessView = false;
+                                });
+                              },
                         child: LocalizedText(
                           AppTranslations.t(_language, 'chooseCta'),
                         ),
@@ -1532,6 +1544,54 @@ class _FarmerPageState extends State<FarmerPage> {
 
         // STEP 3: Date & Seed
         if (_reportStep == 3) ...[
+          const LocalizedText(
+            'Did you choose the recommended crop?',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 6),
+          LocalizedText(
+            'Recommended crop: ${crops.isEmpty ? 'Not available' : crops.first.localizedName(_language)}',
+            style: const TextStyle(fontSize: 12, color: AppTheme.neutral600),
+          ),
+          RadioGroup<String>(
+            groupValue: _selectedCropId == (crops.isEmpty ? '' : crops.first.id)
+                ? 'yes'
+                : 'no',
+            onChanged: (value) {
+              if (value == 'yes' && crops.isNotEmpty) {
+                setState(() => _selectedCropId = crops.first.id);
+              } else if (value == 'no') {
+                setState(() {
+                  if (crops.length > 1 && _selectedCropId == crops.first.id) {
+                    _selectedCropId = crops[1].id;
+                  }
+                });
+              }
+            },
+            child: const Column(
+              children: [
+                RadioListTile<String>(
+                  value: 'yes',
+                  title: Text('Yes, I chose this crop'),
+                ),
+                RadioListTile<String>(
+                  value: 'no',
+                  title: Text('No, I chose another crop'),
+                ),
+              ],
+            ),
+          ),
+          if (_selectedCropId != (crops.isEmpty ? '' : crops.first.id)) ...[
+            TextField(
+              controller: _plantingReasonController,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                labelText: 'Why did you choose a different crop?',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: const LocalizedText('Planting date'),
@@ -1758,8 +1818,14 @@ class _FarmerPageState extends State<FarmerPage> {
                       salePriceRsKg: double.tryParse(_salePriceController.text),
                       saleChannel: _selectedSaleChannel,
                       consentGiven: _consentGiven,
+                      recommendedCropId: crops.isEmpty ? null : crops.first.id,
+                      reason: _plantingReasonController.text.trim().isEmpty
+                          ? null
+                          : _plantingReasonController.text.trim(),
                     );
-                    await OfflineQueueStore.instance.clearFormDraft('planting_wizard');
+                    await OfflineQueueStore.instance.clearFormDraft(
+                      'planting_wizard',
+                    );
                     if (rep.hasVerifiedReceipt) {
                       DeviceSecurity.setSecureScreen(true);
                     }
@@ -1788,7 +1854,11 @@ class _FarmerPageState extends State<FarmerPage> {
               const Expanded(
                 child: Text(
                   'Cultivation & Harvest History',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: AppTheme.ink),
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                    color: AppTheme.ink,
+                  ),
                 ),
               ),
               TextButton.icon(
@@ -1835,7 +1905,9 @@ class _FarmerPageState extends State<FarmerPage> {
   }
 
   Widget _buildPlantingHistoryCard(PlantingReport rep) {
-    final badge = _syncBadgeFor(rep.hasVerifiedReceipt ? 'verified' : rep.syncState);
+    final badge = _syncBadgeFor(
+      rep.hasVerifiedReceipt ? 'verified' : rep.syncState,
+    );
     final harvests = _repo.harvestReportsForPlanting(rep.id);
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -1853,7 +1925,11 @@ class _FarmerPageState extends State<FarmerPage> {
               Expanded(
                 child: Text(
                   '${rep.cropNameEn} · ${rep.areaAcres} ac (${rep.season})',
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppTheme.ink),
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    color: AppTheme.ink,
+                  ),
                 ),
               ),
               Container(
@@ -1864,7 +1940,11 @@ class _FarmerPageState extends State<FarmerPage> {
                 ),
                 child: Text(
                   badge.label,
-                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: badge.fg),
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.bold,
+                    color: badge.fg,
+                  ),
                 ),
               ),
             ],
@@ -1885,7 +1965,9 @@ class _FarmerPageState extends State<FarmerPage> {
           if (harvests.isNotEmpty) ...[
             const SizedBox(height: 8),
             ...harvests.map((h) {
-              final hBadge = _syncBadgeFor(h.isVerified ? 'verified' : h.syncState);
+              final hBadge = _syncBadgeFor(
+                h.isVerified ? 'verified' : h.syncState,
+              );
               return Container(
                 margin: const EdgeInsets.only(top: 4),
                 padding: const EdgeInsets.all(8),
@@ -1895,7 +1977,11 @@ class _FarmerPageState extends State<FarmerPage> {
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.agriculture_rounded, size: 15, color: AppTheme.primary),
+                    const Icon(
+                      Icons.agriculture_rounded,
+                      size: 15,
+                      color: AppTheme.primary,
+                    ),
                     const SizedBox(width: 6),
                     Expanded(
                       child: Text(
@@ -1905,7 +1991,11 @@ class _FarmerPageState extends State<FarmerPage> {
                     ),
                     Text(
                       hBadge.label,
-                      style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: hBadge.fg),
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        color: hBadge.fg,
+                      ),
                     ),
                   ],
                 ),
@@ -1926,12 +2016,18 @@ class _FarmerPageState extends State<FarmerPage> {
               OutlinedButton.icon(
                 onPressed: () => _showEditPlantingDialog(rep),
                 icon: const Icon(Icons.edit_outlined, size: 14),
-                label: const Text('Edit Report', style: TextStyle(fontSize: 11)),
+                label: const Text(
+                  'Edit Report',
+                  style: TextStyle(fontSize: 11),
+                ),
               ),
               FilledButton.tonalIcon(
                 onPressed: () => _showHarvestReportDialog(rep),
                 icon: const Icon(Icons.inventory_2_outlined, size: 14),
-                label: const Text('Record Harvest Outcome', style: TextStyle(fontSize: 11)),
+                label: const Text(
+                  'Record Harvest Outcome',
+                  style: TextStyle(fontSize: 11),
+                ),
               ),
             ],
           ),
@@ -1956,37 +2052,52 @@ class _FarmerPageState extends State<FarmerPage> {
               children: [
                 TextField(
                   controller: areaCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
                   decoration: const InputDecoration(labelText: 'Area (Acres)'),
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
-                  initialValue: [
-                    'Minor Tank',
-                    'Rainfed',
-                    'Major Irrigation',
-                    'Agro-well',
-                    'irrigated',
-                    'minor_tank',
-                    'major_irrigation',
-                    'agro_well',
-                    'rainfed',
-                  ].contains(irrigation)
+                  initialValue:
+                      [
+                        'Minor Tank',
+                        'Rainfed',
+                        'Major Irrigation',
+                        'Agro-well',
+                        'irrigated',
+                        'minor_tank',
+                        'major_irrigation',
+                        'agro_well',
+                        'rainfed',
+                      ].contains(irrigation)
                       ? irrigation
                       : 'Minor Tank',
                   items: const [
-                    DropdownMenuItem(value: 'Minor Tank', child: Text('Minor Tank')),
+                    DropdownMenuItem(
+                      value: 'Minor Tank',
+                      child: Text('Minor Tank'),
+                    ),
                     DropdownMenuItem(value: 'Rainfed', child: Text('Rainfed')),
-                    DropdownMenuItem(value: 'Major Irrigation', child: Text('Major Irrigation')),
-                    DropdownMenuItem(value: 'Agro-well', child: Text('Agro-well')),
+                    DropdownMenuItem(
+                      value: 'Major Irrigation',
+                      child: Text('Major Irrigation'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'Agro-well',
+                      child: Text('Agro-well'),
+                    ),
                   ],
-                  onChanged: (v) => setDialog(() => irrigation = v ?? irrigation),
+                  onChanged: (v) =>
+                      setDialog(() => irrigation = v ?? irrigation),
                   decoration: const InputDecoration(labelText: 'Irrigation'),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: notesCtrl,
-                  decoration: const InputDecoration(labelText: 'Correction notes'),
+                  decoration: const InputDecoration(
+                    labelText: 'Correction notes',
+                  ),
                 ),
               ],
             ),
@@ -2007,7 +2118,9 @@ class _FarmerPageState extends State<FarmerPage> {
                         rep.clientId,
                         areaAcres: parsed,
                         irrigationType: irrigation,
-                        notes: notesCtrl.text.trim().isEmpty ? rep.notes : notesCtrl.text.trim(),
+                        notes: notesCtrl.text.trim().isEmpty
+                            ? rep.notes
+                            : notesCtrl.text.trim(),
                       );
                       if (ctx.mounted) Navigator.pop(ctx);
                     },
@@ -2042,53 +2155,96 @@ class _FarmerPageState extends State<FarmerPage> {
               children: [
                 Text(
                   'Linked Planting: ${rep.id} (${rep.effectiveActualHa.toStringAsFixed(2)} ha)',
-                  style: const TextStyle(fontSize: 11, color: AppTheme.neutral600),
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppTheme.neutral600,
+                  ),
                 ),
                 const SizedBox(height: 10),
                 TextField(
                   controller: qtyCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Total Harvest Quantity (kg)'),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Total Harvest Quantity (kg)',
+                  ),
                 ),
                 const SizedBox(height: 8),
                 TextField(
                   controller: soldCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Quantity Sold (kg)'),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Quantity Sold (kg)',
+                  ),
                 ),
                 const SizedBox(height: 8),
                 TextField(
                   controller: storedCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Quantity Stored (kg)'),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Quantity Stored (kg)',
+                  ),
                 ),
                 const SizedBox(height: 8),
                 TextField(
                   controller: lossCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Post-Harvest Loss (kg)'),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Post-Harvest Loss (kg)',
+                  ),
                 ),
                 const SizedBox(height: 8),
                 TextField(
                   controller: priceCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: const InputDecoration(labelText: 'Sale Price (Rs/kg)'),
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: const InputDecoration(
+                    labelText: 'Sale Price (Rs/kg)',
+                  ),
                 ),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<String>(
                   initialValue: channel,
                   items: const [
-                    DropdownMenuItem(value: 'Dambulla DEC', child: Text('Dambulla DEC')),
-                    DropdownMenuItem(value: 'Keppetipola DEC', child: Text('Keppetipola DEC')),
-                    DropdownMenuItem(value: 'ASC Buy-Back', child: Text('ASC Buy-Back')),
-                    DropdownMenuItem(value: 'Local Collector', child: Text('Local Collector')),
+                    DropdownMenuItem(
+                      value: 'Dambulla DEC',
+                      child: Text('Dambulla DEC'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'Keppetipola DEC',
+                      child: Text('Keppetipola DEC'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'ASC Buy-Back',
+                      child: Text('ASC Buy-Back'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'Local Collector',
+                      child: Text('Local Collector'),
+                    ),
                   ],
                   onChanged: (v) => setDialog(() => channel = v ?? channel),
-                  decoration: const InputDecoration(labelText: 'Marketing Channel'),
+                  decoration: const InputDecoration(
+                    labelText: 'Marketing Channel',
+                  ),
                 ),
                 if (error != null) ...[
                   const SizedBox(height: 8),
-                  Text(error!, style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 11)),
+                  Text(
+                    error!,
+                    style: TextStyle(
+                      color: Theme.of(ctx).colorScheme.error,
+                      fontSize: 11,
+                    ),
+                  ),
                 ],
               ],
             ),
@@ -2102,17 +2258,24 @@ class _FarmerPageState extends State<FarmerPage> {
               onPressed: submitting
                   ? null
                   : () async {
-                      final totalKg = double.tryParse(qtyCtrl.text.trim()) ?? -1;
+                      final totalKg =
+                          double.tryParse(qtyCtrl.text.trim()) ?? -1;
                       final soldKg = double.tryParse(soldCtrl.text.trim()) ?? 0;
-                      final storedKg = double.tryParse(storedCtrl.text.trim()) ?? 0;
+                      final storedKg =
+                          double.tryParse(storedCtrl.text.trim()) ?? 0;
                       final lossKg = double.tryParse(lossCtrl.text.trim()) ?? 0;
                       final salePrice = double.tryParse(priceCtrl.text.trim());
                       if (totalKg <= 0) {
-                        setDialog(() => error = 'Enter a valid harvest quantity > 0 kg.');
+                        setDialog(
+                          () =>
+                              error = 'Enter a valid harvest quantity > 0 kg.',
+                        );
                         return;
                       }
                       if (soldKg + storedKg + lossKg > totalKg * 1.01) {
-                        setDialog(() => error = 'Sold + stored + loss cannot exceed total harvest.');
+                        setDialog(
+                          () => error = 'Sold + stored + loss cannot exceed total harvest.',
+                        );
                         return;
                       }
                       setDialog(() {
@@ -2128,7 +2291,10 @@ class _FarmerPageState extends State<FarmerPage> {
                         quantityStoredKg: storedKg,
                         salePriceRsKg: salePrice,
                         saleChannel: channel,
-                        harvestDate: DateTime.now().toIso8601String().substring(0, 10),
+                        harvestDate: DateTime.now().toIso8601String().substring(
+                          0,
+                          10,
+                        ),
                       );
                       if (ctx.mounted) Navigator.pop(ctx);
                       if (mounted) {
@@ -2780,7 +2946,9 @@ class _FarmerPageState extends State<FarmerPage> {
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.bold,
-                              color: isSelected ? AppTheme.primary : AppTheme.ink,
+                              color: isSelected
+                                  ? AppTheme.primary
+                                  : AppTheme.ink,
                             ),
                           ),
                         ),
@@ -2994,20 +3162,21 @@ class _FarmerPageState extends State<FarmerPage> {
               ),
               const SizedBox(height: 8),
               DropdownButtonFormField<String>(
-                initialValue: const [
-                  'Anuradhapura',
-                  'Matale',
-                  'Polonnaruwa',
-                  'Kurunegala',
-                  'Puttalam',
-                  'Vavuniya',
-                  'Jaffna',
-                  'Ampara',
-                  'Badulla',
-                  'Monaragala',
-                  'Hambantota',
-                  'Kandy',
-                ].contains(_profileDistrict)
+                initialValue:
+                    const [
+                      'Anuradhapura',
+                      'Matale',
+                      'Polonnaruwa',
+                      'Kurunegala',
+                      'Puttalam',
+                      'Vavuniya',
+                      'Jaffna',
+                      'Ampara',
+                      'Badulla',
+                      'Monaragala',
+                      'Hambantota',
+                      'Kandy',
+                    ].contains(_profileDistrict)
                     ? _profileDistrict
                     : 'Anuradhapura',
                 decoration: const InputDecoration(
@@ -3015,24 +3184,23 @@ class _FarmerPageState extends State<FarmerPage> {
                   border: OutlineInputBorder(),
                   isDense: true,
                 ),
-                items: const [
-                  'Anuradhapura',
-                  'Matale',
-                  'Polonnaruwa',
-                  'Kurunegala',
-                  'Puttalam',
-                  'Vavuniya',
-                  'Jaffna',
-                  'Ampara',
-                  'Badulla',
-                  'Monaragala',
-                  'Hambantota',
-                  'Kandy',
-                ]
-                    .map(
-                      (d) => DropdownMenuItem(value: d, child: Text(d)),
-                    )
-                    .toList(),
+                items:
+                    const [
+                          'Anuradhapura',
+                          'Matale',
+                          'Polonnaruwa',
+                          'Kurunegala',
+                          'Puttalam',
+                          'Vavuniya',
+                          'Jaffna',
+                          'Ampara',
+                          'Badulla',
+                          'Monaragala',
+                          'Hambantota',
+                          'Kandy',
+                        ]
+                        .map((d) => DropdownMenuItem(value: d, child: Text(d)))
+                        .toList(),
                 onChanged: (val) {
                   if (val != null) setState(() => _profileDistrict = val);
                 },

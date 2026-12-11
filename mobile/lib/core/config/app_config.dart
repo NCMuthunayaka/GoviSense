@@ -14,7 +14,7 @@ class AppConfig {
 
   static const appName = 'GoviSense';
   static const String deployedUrl =
-      'https://govisense-production.up.railway.app';
+      'https://govisense-production-d900580f.up.railway.app';
 
   /// Local backend as seen from the Android emulator (host machine alias).
   static const String localEmulatorUrl = 'http://10.0.2.2:8000';

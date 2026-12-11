@@ -157,8 +157,8 @@ export function AdoptionScreen({
                   <th>Crop</th>
                   <th>Area</th>
                   <th>District</th>
-                  <th>Recommendation</th>
-                  <th>Farmer choice</th>
+                  <th>Followed recommendation</th>
+                  <th>Recommended crop</th>
                   <th>Reason</th>
                   <th>Date</th>
                 </tr>
@@ -170,9 +170,9 @@ export function AdoptionScreen({
                     <td>{report.crop}</td>
                     <td>{displayNumber(report.areaHa, " ha")}</td>
                     <td>{report.district || "Not available"}</td>
-                    <td>{(report as GroundReport & { followed_recommendation?: string }).followed_recommendation || "Not reported"}</td>
-                    <td>{(report as GroundReport & { recommended_crop?: string }).recommended_crop || "Not reported"}</td>
-                    <td>{(report as GroundReport & { reason?: string }).reason || "None"}</td>
+                    <td>{report.followed_recommendation || "Not reported"}</td>
+                    <td>{report.recommended_crop || "Not reported"}</td>
+                    <td>{report.reason || "Not provided"}</td>
                     <td>{report.date || "Not available"}</td>
                   </tr>
                 ))}

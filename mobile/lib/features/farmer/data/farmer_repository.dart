@@ -129,43 +129,44 @@ class FarmerRepository extends ChangeNotifier {
     try {
       final storedPlantings = await OfflineQueueStore.instance
           .loadPlantingReports();
-    final storedHarvests = await OfflineQueueStore.instance.loadHarvestReports();
-    final storedActions =
-        await OfflineQueueStore.instance.loadPendingAlertActions();
+      final storedHarvests = await OfflineQueueStore.instance
+          .loadHarvestReports();
+      final storedActions = await OfflineQueueStore.instance
+          .loadPendingAlertActions();
 
-    if (storedPlantings.isNotEmpty) {
-      final merged = <PlantingReport>[..._reports];
-      for (final item in storedPlantings) {
-        final normalized = item.syncState == 'sending'
-            ? item.copyWith(syncState: 'saved_locally')
-            : item;
-        if (!merged.any(
-          (r) =>
-              r.clientId == normalized.clientId ||
-              (normalized.id.isNotEmpty && r.id == normalized.id),
-        )) {
-          merged.add(normalized);
+      if (storedPlantings.isNotEmpty) {
+        final merged = <PlantingReport>[..._reports];
+        for (final item in storedPlantings) {
+          final normalized = item.syncState == 'sending'
+              ? item.copyWith(syncState: 'saved_locally')
+              : item;
+          if (!merged.any(
+            (r) =>
+                r.clientId == normalized.clientId ||
+                (normalized.id.isNotEmpty && r.id == normalized.id),
+          )) {
+            merged.add(normalized);
+          }
         }
+        _reports = merged;
       }
-      _reports = merged;
-    }
 
-    if (storedHarvests.isNotEmpty) {
-      final mergedH = <HarvestReport>[..._harvestReports];
-      for (final item in storedHarvests) {
-        final normalized = item.syncState == 'sending'
-            ? item.copyWith(syncState: 'saved_locally')
-            : item;
-        if (!mergedH.any((h) => h.clientId == normalized.clientId)) {
-          mergedH.add(normalized);
+      if (storedHarvests.isNotEmpty) {
+        final mergedH = <HarvestReport>[..._harvestReports];
+        for (final item in storedHarvests) {
+          final normalized = item.syncState == 'sending'
+              ? item.copyWith(syncState: 'saved_locally')
+              : item;
+          if (!mergedH.any((h) => h.clientId == normalized.clientId)) {
+            mergedH.add(normalized);
+          }
         }
+        _harvestReports = mergedH;
       }
-      _harvestReports = mergedH;
-    }
 
-    if (storedActions.isNotEmpty) {
-      _pendingAlertActions = storedActions;
-    }
+      if (storedActions.isNotEmpty) {
+        _pendingAlertActions = storedActions;
+      }
 
       if (totalPendingSyncCount > 0) {
         _ensureRetryScheduler();
@@ -239,14 +240,17 @@ class FarmerRepository extends ChangeNotifier {
       );
       if (saved == null) return;
       final ha = (saved['total_land_ha'] as num?)?.toDouble();
-      final acres = ha != null && ha > 0 ? double.parse((ha * 2.47105).toStringAsFixed(2)) : null;
+      final acres = ha != null && ha > 0
+          ? double.parse((ha * 2.47105).toStringAsFixed(2))
+          : null;
       final irr = (saved['irrigation_type'] ?? saved['irrigation_code'] ?? '')
           .toString()
           .toLowerCase();
       final ph = (saved['soil_ph'] as num?)?.toDouble();
       final dist = saved['district']?.toString();
       final div = saved['divisional_secretariat']?.toString();
-      final lang = saved['lang_code']?.toString() ?? saved['language']?.toString();
+      final lang =
+          saved['lang_code']?.toString() ?? saved['language']?.toString();
       if (saved['consent_given'] is bool) {
         _profileConsentGiven = saved['consent_given'] == true;
       }
@@ -462,10 +466,16 @@ class FarmerRepository extends ChangeNotifier {
     double? salePriceRsKg,
     String? saleChannel,
     bool consentGiven = true,
+    String? recommendedCropId,
+    String? reason,
   }) async {
     final matchedCrop = _crops.where((c) => c.id == cropId).firstOrNull;
     final names = matchedCrop != null
-        ? (en: matchedCrop.nameEn, si: matchedCrop.nameSi, ta: matchedCrop.nameTa)
+        ? (
+            en: matchedCrop.nameEn,
+            si: matchedCrop.nameSi,
+            ta: matchedCrop.nameTa,
+          )
         : _cropNamesForId(cropId);
     final localId =
         'LOCAL-${DateTime.now().microsecondsSinceEpoch}-${++_localReportSequence}';
@@ -491,6 +501,8 @@ class FarmerRepository extends ChangeNotifier {
       consentGiven: consentGiven,
       pseudonymousId: _profile.farmerId,
       season: _seasonForPlantingDate(plantingDate),
+      recommendedCropId: recommendedCropId,
+      reason: reason,
     );
 
     _syncingIds.add(report.clientId);
@@ -543,7 +555,8 @@ class FarmerRepository extends ChangeNotifier {
         report = report.copyWith(
           status: 'pending',
           syncState: nextState,
-          lastError: failureReason ?? 'Saved locally offline · awaiting connection',
+          lastError:
+              failureReason ?? 'Saved locally offline · awaiting connection',
           retryCount: report.retryCount + 1,
         );
         _updateReportInList(report);

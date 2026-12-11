@@ -18,6 +18,9 @@ export interface GroundReport {
   status: "Verified" | "Pending" | "Independent choice"
   farmer: string
   pseudonymousId?: string
+  recommended_crop?: string
+  followed_recommendation?: "yes" | "no" | null
+  reason?: string | null
 }
 
 export interface PolicyDecision {
