@@ -113,7 +113,12 @@ class _AuthPageState extends State<AuthPage> {
   }
 
   Future<void> _showForgotPasswordDialog() async {
-    final userCtrl = TextEditingController(text: _username.text.trim());
+    final loginIdentifier = _username.text.trim();
+    final recoveryEmail =
+        RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(loginIdentifier)
+        ? loginIdentifier
+        : '';
+    final userCtrl = TextEditingController(text: recoveryEmail);
     final otpCtrl = TextEditingController();
     final newPassCtrl = TextEditingController();
     final confirmPassCtrl = TextEditingController();

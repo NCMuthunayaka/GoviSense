@@ -1,6 +1,7 @@
 import json
 import os
 import unittest
+from io import BytesIO
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 
@@ -38,6 +39,37 @@ class EmailDeliveryTests(unittest.TestCase):
         send_smtp.assert_not_called()
 
     def test_resend_rejection_is_reported_without_smtp_fallback(self):
+        response_error = HTTPError(
+            "https://api.resend.com/emails",
+            403,
+            "Forbidden",
+            {},
+            BytesIO(
+                b'{"name":"restricted_api_key",'
+                b'"message":"This key cannot send from this domain"}'
+            ),
+        )
+        with (
+            patch.dict(
+                os.environ,
+                {"RESEND_API_KEY": "re_test_key", "EMAIL_FROM": "noreply@example.test"},
+                clear=True,
+            ),
+            patch(
+                "govisense.api.email_delivery.urllib.request.urlopen",
+                side_effect=response_error,
+            ),
+            patch("govisense.api.email_delivery._send_with_smtp") as send_smtp,
+        ):
+            with self.assertRaisesRegex(
+                EmailDeliveryError,
+                "HTTP 403.*restricted_api_key.*cannot send from this domain",
+            ):
+                send_password_reset_code("user@example.test", "012345", 5)
+
+        send_smtp.assert_not_called()
+
+    def test_resend_rejection_without_response_body_reports_status(self):
         response_error = HTTPError(
             "https://api.resend.com/emails",
             401,

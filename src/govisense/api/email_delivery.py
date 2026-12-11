@@ -112,8 +112,25 @@ def _send_with_resend(message: EmailMessage, api_key: str) -> None:
                     f"Resend email delivery failed (HTTP {response.status})."
                 )
     except urllib.error.HTTPError as exc:
+        response_body = exc.read().decode("utf-8", errors="replace")
+        try:
+            error_details = json.loads(response_body)
+        except json.JSONDecodeError:
+            error_details = {}
+        if not isinstance(error_details, dict):
+            error_details = {}
+
+        provider_error = " ".join(
+            value.strip()
+            for value in (
+                error_details.get("name"),
+                error_details.get("message"),
+            )
+            if isinstance(value, str) and value.strip()
+        )[:500]
+        detail = f": {provider_error}" if provider_error else ""
         raise EmailDeliveryError(
-            f"Resend email delivery failed (HTTP {exc.code})."
+            f"Resend email delivery failed (HTTP {exc.code}){detail}."
         ) from exc
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
         raise EmailDeliveryError("Could not connect to the Resend email service.") from exc
