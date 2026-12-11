@@ -1118,6 +1118,12 @@ CREATE TABLE IF NOT EXISTS user_security_state (
     consent_withdrawn       BOOLEAN NOT NULL DEFAULT FALSE,
     consent_withdrawn_at    TIMESTAMPTZ,
     officer_verified        BOOLEAN NOT NULL DEFAULT FALSE,
+    officer_approval_required BOOLEAN NOT NULL DEFAULT FALSE,
+    officer_approved         BOOLEAN NOT NULL DEFAULT FALSE,
+    officer_email            VARCHAR(254),
+    officer_registration_code_hash VARCHAR(64),
+    officer_registration_code_expires_at TIMESTAMPTZ,
+    officer_registration_code_attempts INTEGER NOT NULL DEFAULT 0,
     failed_attempts         INTEGER NOT NULL DEFAULT 0,
     locked_until            TIMESTAMPTZ,
     updated_at              TIMESTAMPTZ NOT NULL DEFAULT now()

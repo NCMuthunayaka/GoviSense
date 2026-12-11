@@ -100,14 +100,14 @@ class AuthRepository extends ChangeNotifier {
     await _finishSignIn(response);
   }
 
-  /// Self-service sign-up for farmers and officers; signs the user in on success.
-  Future<void> register({
+  /// Farmers are signed in immediately; officers wait for admin approval.
+  Future<bool> register({
     required String username,
     required String password,
     required String fullName,
     required String role,
     required String district,
-    String? officerCode,
+    String? contactEmail,
     bool termsAccepted = true,
     bool privacyAccepted = true,
   }) async {
@@ -119,13 +119,24 @@ class AuthRepository extends ChangeNotifier {
         'full_name': fullName.trim(),
         'role': role,
         'district': district,
+        if (role == 'officer') 'email': contactEmail?.trim(),
         'terms_accepted': termsAccepted,
         'privacy_accepted': privacyAccepted,
-        if (officerCode != null && officerCode.trim().isNotEmpty)
-          'officer_code': officerCode.trim(),
       },
     );
+    if (response.data?['status'] == 'pending_admin_approval') return false;
     await _finishSignIn(response);
+    return true;
+  }
+
+  Future<void> verifyOfficerRegistration({
+    required String email,
+    required String code,
+  }) async {
+    await _client.post<Map<String, dynamic>>(
+      '/api/auth/officer-registration/verify',
+      data: {'email': email.trim(), 'code': code.trim()},
+    );
   }
 
   Future<bool> refreshSession() async {
@@ -179,10 +190,7 @@ class AuthRepository extends ChangeNotifier {
   }) async {
     await _client.post<Map<String, dynamic>>(
       '/api/auth/change-password',
-      data: {
-        'current_password': currentPassword,
-        'new_password': newPassword,
-      },
+      data: {'current_password': currentPassword, 'new_password': newPassword},
       options: Options(
         headers: {
           if (_accessToken != null) 'Authorization': 'Bearer $_accessToken',

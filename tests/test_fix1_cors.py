@@ -8,12 +8,13 @@ def test_cors_origins_configured():
     assert isinstance(settings.cors_origins, list)
     assert len(settings.cors_origins) > 0
     assert "http://localhost:5173" in settings.cors_origins
+    assert "http://localhost:5000" in settings.cors_origins
 
 
 @pytest.mark.anyio
 async def test_cors_allowed_and_disallowed_origins():
     # Test allowed origin via ASGI receive/send
-    allowed_origin = "http://localhost:5173"
+    allowed_origin = "http://localhost:5000"
     disallowed_origin = "http://malicious-attacker.com"
 
     # Preflight OPTIONS request for allowed origin

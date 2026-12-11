@@ -79,7 +79,7 @@ export default function App() {
           view={view}
           setView={handleSetView}
           initialRole="Admin"
-          initialPage="Data sources"
+          initialPage="Officer approvals"
         />
       )}
       {view === "farmer" && (

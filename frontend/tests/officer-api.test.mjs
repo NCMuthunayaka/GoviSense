@@ -69,6 +69,54 @@ test("support contact is read from the backend status endpoint", async () => {
   })
 })
 
+test("officer registration returns a pending approval state without saving a session", async () => {
+  globalThis.fetch = async (input, options) => {
+    assert.equal(new URL(input).pathname, "/api/auth/register")
+    assert.equal(JSON.parse(options.body).email, "contact@example.test")
+    return Response.json({
+      status: "pending_admin_approval",
+      message: "Waiting for administrator approval.",
+    }, { status: 201 })
+  }
+  const result = await api.registerUser({
+    full_name: "New Officer",
+    role: "officer",
+    district: "Anuradhapura",
+    username: "new.officer",
+    password: "secure-password",
+    email: "contact@example.test",
+  })
+  assert.equal(result.success, true)
+  assert.equal(result.pending, true)
+  assert.equal(result.user, undefined)
+})
+
+test("officer code verification and admin approval use protected auth routes", async () => {
+  globalThis.fetch = async (input, options) => {
+    const url = new URL(input)
+    if (url.pathname === "/api/auth/officer-registration/verify") {
+      assert.equal(options.headers.Authorization, undefined)
+      assert.deepEqual(JSON.parse(options.body), {
+        email: "contact@example.test",
+        code: "012345",
+      })
+      return Response.json({ status: "verified" })
+    }
+    assert.equal(options.headers.Authorization, "Bearer fixture-token")
+    if (url.pathname === "/api/auth/admin/officers/pending") {
+      return Response.json([])
+    }
+    if (url.pathname === "/api/auth/admin/officers/new.officer/approve") {
+      assert.equal(options.method, "POST")
+      return Response.json({ status: "code_sent" })
+    }
+    throw new Error(`Unexpected request: ${url.pathname}`)
+  }
+  await api.verifyOfficerRegistration("contact@example.test", "012345")
+  assert.deepEqual(await api.fetchPendingOfficerRegistrations(), [])
+  await api.approveOfficerRegistration("new.officer")
+})
+
 test("planting report crop options come from the backend catalog", async () => {
   const crops = [{
     crop_id: "tomato",

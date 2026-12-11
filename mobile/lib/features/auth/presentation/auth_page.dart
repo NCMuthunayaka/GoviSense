@@ -36,8 +36,10 @@ class _AuthPageState extends State<AuthPage> {
   final _password = TextEditingController();
   final _confirmPassword = TextEditingController();
   final _fullName = TextEditingController();
-  final _officerCode = TextEditingController();
+  final _officerEmail = TextEditingController();
+  final _verificationCode = TextEditingController();
   bool _signUp = false;
+  bool _awaitingOfficerCode = false;
   String _role = 'farmer';
   String _district = 'Anuradhapura';
   bool _loading = false;
@@ -83,13 +85,16 @@ class _AuthPageState extends State<AuthPage> {
     _password.dispose();
     _confirmPassword.dispose();
     _fullName.dispose();
-    _officerCode.dispose();
+    _officerEmail.dispose();
+    _verificationCode.dispose();
     super.dispose();
   }
 
   void _toggleMode() => setState(() {
     _signUp = !_signUp;
+    _awaitingOfficerCode = false;
     _confirmPassword.clear();
+    _verificationCode.clear();
     _error = null;
   });
 
@@ -255,7 +260,7 @@ class _AuthPageState extends State<AuthPage> {
 
   Future<void> _submit() async {
     if (_loading || !_form.currentState!.validate()) return;
-    if (_signUp && !_termsAccepted) {
+    if (_signUp && !_awaitingOfficerCode && !_termsAccepted) {
       setState(() {
         _error = 'Accept the Terms of Use and Privacy Policy to continue.';
       });
@@ -267,17 +272,47 @@ class _AuthPageState extends State<AuthPage> {
       _error = null;
     });
     try {
-      if (_signUp) {
-        await AuthRepository.instance.register(
+      if (_awaitingOfficerCode) {
+        await AuthRepository.instance.verifyOfficerRegistration(
+          email: _officerEmail.text,
+          code: _verificationCode.text,
+        );
+        if (_username.text.trim().isEmpty || _password.text.isEmpty) {
+          await OfflineQueueStore.instance.clearFormDraft('auth_login');
+          if (mounted) {
+            setState(() {
+              _awaitingOfficerCode = false;
+              _signUp = false;
+              _error = null;
+            });
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Email verified. You can now sign in.'),
+              ),
+            );
+          }
+          return;
+        }
+        await AuthRepository.instance.login(_username.text, _password.text);
+      } else if (_signUp) {
+        final signedIn = await AuthRepository.instance.register(
           username: _username.text,
           password: _password.text,
           fullName: _fullName.text,
           role: _role,
           district: _district,
-          officerCode: _role == 'officer' ? _officerCode.text : null,
+          contactEmail: _role == 'officer' ? _officerEmail.text : null,
           termsAccepted: _termsAccepted,
           privacyAccepted: _termsAccepted,
         );
+        if (!signedIn) {
+          setState(() {
+            _awaitingOfficerCode = true;
+            _verificationCode.clear();
+            _error = 'Your registration is waiting for administrator approval. An email code will be sent after approval.';
+          });
+          return;
+        }
       } else {
         await AuthRepository.instance.login(_username.text, _password.text);
         if (AuthRepository.instance.role != _role) {
@@ -438,194 +473,297 @@ class _AuthPageState extends State<AuthPage> {
                               : 'Sign in with your GoviSense account.',
                         ),
                         const SizedBox(height: 20),
-                        SegmentedButton<String>(
-                          segments: const [
-                            ButtonSegment(
-                              value: 'farmer',
-                              icon: Icon(Icons.agriculture_outlined),
-                              label: Text('Farmer'),
-                            ),
-                            ButtonSegment(
-                              value: 'officer',
-                              icon: Icon(Icons.badge_outlined),
-                              label: Text('Officer'),
-                            ),
-                          ],
-                          selected: {_role},
-                          onSelectionChanged: _loading
-                              ? null
-                              : (s) => setState(() => _role = s.first),
-                        ),
-                        if (_signUp) ...[
-                          const SizedBox(height: 14),
-                          TextFormField(
-                            controller: _fullName,
-                            enabled: !_loading,
-                            textCapitalization: TextCapitalization.words,
-                            autofillHints: const [AutofillHints.name],
-                            decoration: const InputDecoration(
-                              labelText: 'Full name',
-                              prefixIcon: Icon(Icons.badge_outlined),
-                            ),
-                            validator: (v) => v == null || v.trim().length < 2
-                                ? 'Enter your name'
-                                : null,
-                          ),
-                          const SizedBox(height: 14),
-                          DropdownButtonFormField<String>(
-                            initialValue: _district,
-                            decoration: const InputDecoration(
-                              labelText: 'District',
-                              prefixIcon: Icon(Icons.location_on_outlined),
-                            ),
-                            items: [
-                              for (final d in _districts)
-                                DropdownMenuItem(value: d, child: Text(d)),
+                        if (!_awaitingOfficerCode) ...[
+                          SegmentedButton<String>(
+                            segments: const [
+                              ButtonSegment(
+                                value: 'farmer',
+                                icon: Icon(Icons.agriculture_outlined),
+                                label: Text('Farmer'),
+                              ),
+                              ButtonSegment(
+                                value: 'officer',
+                                icon: Icon(Icons.badge_outlined),
+                                label: Text('Officer'),
+                              ),
                             ],
-                            onChanged: _loading
+                            selected: {_role},
+                            onSelectionChanged: _loading
                                 ? null
-                                : (v) => setState(
-                                    () => _district = v ?? _district,
-                                  ),
+                                : (s) => setState(() => _role = s.first),
                           ),
-                          const SizedBox(height: 14),
-                        ],
-                        TextFormField(
-                          controller: _username,
-                          enabled: !_loading,
-                          autocorrect: false,
-                          autofillHints: const [AutofillHints.username],
-                          decoration: InputDecoration(
-                            labelText: context.tr('Username / email'),
-                            prefixIcon: Icon(Icons.person_outline),
-                          ),
-                          validator: (v) {
-                            final t = v?.trim() ?? '';
-                            if (t.isEmpty) return 'Enter your username';
-                            if (_signUp && t.length < 3) {
-                              return 'At least 3 characters';
-                            }
-                            return null;
-                          },
-                        ),
-                        const SizedBox(height: 14),
-                        TextFormField(
-                          controller: _password,
-                          enabled: !_loading,
-                          obscureText: _obscure,
-                          autofillHints: [
-                            _signUp
-                                ? AutofillHints.newPassword
-                                : AutofillHints.password,
-                          ],
-                          onFieldSubmitted: (_) => _submit(),
-                          decoration: InputDecoration(
-                            labelText: context.tr('Password'),
-                            prefixIcon: const Icon(Icons.lock_outline),
-                            suffixIcon: IconButton(
-                              tooltip: context.tr(
-                                _obscure ? 'Show password' : 'Hide password',
+                          if (_signUp) ...[
+                            const SizedBox(height: 14),
+                            TextFormField(
+                              controller: _fullName,
+                              enabled: !_loading,
+                              textCapitalization: TextCapitalization.words,
+                              autofillHints: const [AutofillHints.name],
+                              decoration: const InputDecoration(
+                                labelText: 'Full name',
+                                prefixIcon: Icon(Icons.badge_outlined),
                               ),
-                              onPressed: () =>
-                                  setState(() => _obscure = !_obscure),
-                              icon: Icon(
-                                _obscure
-                                    ? Icons.visibility_outlined
-                                    : Icons.visibility_off_outlined,
-                              ),
+                              validator: (v) => v == null || v.trim().length < 2
+                                  ? 'Enter your name'
+                                  : null,
                             ),
-                          ),
-                          validator: (v) {
-                            if (v == null || v.isEmpty) {
-                              return 'Enter your password';
-                            }
-                            if (_signUp && v.length < 8) {
-                              return 'At least 8 characters';
-                            }
-                            return null;
-                          },
-                        ),
-                        if (_signUp) ...[
+                            const SizedBox(height: 14),
+                            DropdownButtonFormField<String>(
+                              initialValue: _district,
+                              decoration: const InputDecoration(
+                                labelText: 'District',
+                                prefixIcon: Icon(Icons.location_on_outlined),
+                              ),
+                              items: [
+                                for (final d in _districts)
+                                  DropdownMenuItem(value: d, child: Text(d)),
+                              ],
+                              onChanged: _loading
+                                  ? null
+                                  : (v) => setState(
+                                      () => _district = v ?? _district,
+                                    ),
+                            ),
+                            if (_role == 'officer') ...[
+                              const SizedBox(height: 14),
+                              TextFormField(
+                                controller: _officerEmail,
+                                enabled: !_loading,
+                                keyboardType: TextInputType.emailAddress,
+                                autofillHints: const [AutofillHints.email],
+                                decoration: const InputDecoration(
+                                  labelText:
+                                      'Contact email for verification code',
+                                  prefixIcon: Icon(Icons.email_outlined),
+                                ),
+                                validator: (v) {
+                                  final email = v?.trim() ?? '';
+                                  if (email.isEmpty ||
+                                      !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                                          .hasMatch(email)) {
+                                    return 'Enter a valid contact email';
+                                  }
+                                  return null;
+                                },
+                              ),
+                            ],
+                          ],
                           const SizedBox(height: 14),
                           TextFormField(
-                            controller: _confirmPassword,
+                            controller: _username,
                             enabled: !_loading,
-                            obscureText: _obscure,
-                            autofillHints: const [AutofillHints.newPassword],
+                            autocorrect: false,
+                            autofillHints: const [AutofillHints.username],
                             decoration: InputDecoration(
-                              labelText: context.tr('Confirm password'),
-                              prefixIcon: const Icon(Icons.lock_outline),
+                              labelText: context.tr('Username / email'),
+                              prefixIcon: const Icon(Icons.person_outline),
                             ),
                             validator: (v) {
-                              if (v == null || v.isEmpty) {
-                                return context.tr('Confirm your password');
-                              }
-                              if (v != _password.text) {
-                                return context.tr('Passwords do not match');
+                              final value = v?.trim() ?? '';
+                              if (value.isEmpty) return 'Enter your username';
+                              if (_signUp && value.length < 3) {
+                                return 'At least 3 characters';
                               }
                               return null;
                             },
                           ),
-                        ],
-                        if (_signUp && _role == 'officer') ...[
                           const SizedBox(height: 14),
                           TextFormField(
-                            controller: _officerCode,
+                            controller: _password,
                             enabled: !_loading,
-                            decoration: const InputDecoration(
-                              labelText:
-                                  'Officer registration code (if issued)',
-                              prefixIcon: Icon(Icons.vpn_key_outlined),
+                            obscureText: _obscure,
+                            autofillHints: [
+                              _signUp
+                                  ? AutofillHints.newPassword
+                                  : AutofillHints.password,
+                            ],
+                            onFieldSubmitted: (_) => _submit(),
+                            decoration: InputDecoration(
+                              labelText: context.tr('Password'),
+                              prefixIcon: const Icon(Icons.lock_outline),
+                              suffixIcon: IconButton(
+                                tooltip: context.tr(
+                                  _obscure ? 'Show password' : 'Hide password',
+                                ),
+                                onPressed: () =>
+                                    setState(() => _obscure = !_obscure),
+                                icon: Icon(
+                                  _obscure
+                                      ? Icons.visibility_outlined
+                                      : Icons.visibility_off_outlined,
+                                ),
+                              ),
+                            ),
+                            validator: (v) {
+                              if (v == null || v.isEmpty) {
+                                return 'Enter your password';
+                              }
+                              if (_signUp && v.length < 8) {
+                                return 'At least 8 characters';
+                              }
+                              return null;
+                            },
+                          ),
+                          if (_signUp) ...[
+                            const SizedBox(height: 14),
+                            TextFormField(
+                              controller: _confirmPassword,
+                              enabled: !_loading,
+                              obscureText: _obscure,
+                              autofillHints: const [AutofillHints.newPassword],
+                              decoration: InputDecoration(
+                                labelText: context.tr('Confirm password'),
+                                prefixIcon: const Icon(Icons.lock_outline),
+                              ),
+                              validator: (v) {
+                                if (v == null || v.isEmpty) {
+                                  return context.tr('Confirm your password');
+                                }
+                                if (v != _password.text) {
+                                  return context.tr('Passwords do not match');
+                                }
+                                return null;
+                              },
+                            ),
+                            const SizedBox(height: 12),
+                            Material(
+                              color: Colors.transparent,
+                              child: CheckboxListTile(
+                                value: _termsAccepted,
+                                onChanged: _loading
+                                    ? null
+                                    : (v) => setState(
+                                        () => _termsAccepted = v ?? false,
+                                      ),
+                                contentPadding: EdgeInsets.zero,
+                                dense: true,
+                                controlAffinity:
+                                    ListTileControlAffinity.leading,
+                                title: const Text(
+                                  'I accept the GoviSense Terms of Use & Pseudonymous Privacy Policy',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            ),
+                          ],
+                          if (!_signUp)
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton(
+                                onPressed: _loading
+                                    ? null
+                                    : _showForgotPasswordDialog,
+                                child: const Text('Forgot password?'),
+                              ),
+                            ),
+                          const SizedBox(height: 14),
+                          ElevatedButton.icon(
+                            onPressed: _loading ? null : _submit,
+                            icon: Icon(
+                              _signUp
+                                  ? Icons.person_add_alt_1_rounded
+                                  : Icons.login_rounded,
+                            ),
+                            label: LocalizedText(
+                              _loading
+                                  ? (_signUp
+                                        ? 'Creating account...'
+                                        : 'Signing in...')
+                                  : (_signUp ? 'Create account' : 'Sign in'),
                             ),
                           ),
-                        ],
-                        if (_signUp) ...[
-                          const SizedBox(height: 12),
-                          Material(
-                            color: Colors.transparent,
-                            child: CheckboxListTile(
-                              value: _termsAccepted,
-                              onChanged: _loading
-                                  ? null
-                                  : (v) => setState(
-                                      () => _termsAccepted = v ?? false,
-                                    ),
-                              contentPadding: EdgeInsets.zero,
-                              dense: true,
-                              controlAffinity: ListTileControlAffinity.leading,
-                              title: const Text(
-                                'I accept the GoviSense Terms of Use & Pseudonymous Privacy Policy',
-                                style: TextStyle(fontSize: 12),
+                          const SizedBox(height: 8),
+                          Center(
+                            child: TextButton(
+                              onPressed: _loading ? null : _toggleMode,
+                              child: Text(
+                                _signUp
+                                    ? 'Already have an account? Sign in'
+                                    : "New to GoviSense? Sign up",
                               ),
                             ),
                           ),
-                        ],
-                        if (!_signUp)
-                          Align(
-                            alignment: Alignment.centerRight,
+                        ] else ...[
+                          const SizedBox(height: 14),
+                          const Text(
+                            'Your officer account must be approved by an administrator before the one-time email code can be used.',
+                          ),
+                          const SizedBox(height: 14),
+                          TextFormField(
+                            controller: _officerEmail,
+                            enabled: !_loading,
+                            keyboardType: TextInputType.emailAddress,
+                            autofillHints: const [AutofillHints.email],
+                            decoration: const InputDecoration(
+                              labelText: 'Contact email',
+                              prefixIcon: Icon(Icons.email_outlined),
+                            ),
+                            validator: (v) {
+                              final email = v?.trim() ?? '';
+                              if (email.isEmpty ||
+                                  !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                                      .hasMatch(email)) {
+                                return 'Enter a valid contact email';
+                              }
+                              return null;
+                            },
+                          ),
+                          const SizedBox(height: 14),
+                          TextFormField(
+                            controller: _verificationCode,
+                            enabled: !_loading,
+                            keyboardType: TextInputType.number,
+                            maxLength: 6,
+                            decoration: const InputDecoration(
+                              labelText: 'Email verification code',
+                              prefixIcon: Icon(Icons.verified_user_outlined),
+                            ),
+                            validator: (v) =>
+                                v == null ||
+                                    !RegExp(r'^\d{6}$').hasMatch(v.trim())
+                                ? 'Enter the 6-digit code from your email'
+                                : null,
+                          ),
+                          const SizedBox(height: 14),
+                          ElevatedButton.icon(
+                            onPressed: _loading ? null : _submit,
+                            icon: const Icon(Icons.verified_outlined),
+                            label: Text(
+                              _loading ? 'Verifying...' : 'Verify and sign in',
+                            ),
+                          ),
+                          Center(
                             child: TextButton(
                               onPressed: _loading
                                   ? null
-                                  : _showForgotPasswordDialog,
-                              child: const Text('Forgot password?'),
+                                  : () => setState(() {
+                                      _awaitingOfficerCode = false;
+                                      _signUp = false;
+                                      _password.clear();
+                                      _verificationCode.clear();
+                                      _error = 'Registration is pending approval. Sign in after your email code is verified.';
+                                    }),
+                              child: const Text('Return to sign in'),
                             ),
                           ),
-                        const SizedBox(height: 14),
-                        ElevatedButton.icon(
-                          onPressed: _loading ? null : _submit,
-                          icon: Icon(
-                            _signUp
-                                ? Icons.person_add_alt_1_rounded
-                                : Icons.login_rounded,
+                        ],
+                        if (!_signUp && !_awaitingOfficerCode)
+                          Center(
+                            child: TextButton(
+                              onPressed: _loading
+                                  ? null
+                                  : () => setState(() {
+                                      _role = 'officer';
+                                      _awaitingOfficerCode = true;
+                                      _officerEmail.clear();
+                                      _verificationCode.clear();
+                                      _error = null;
+                                    }),
+                              child: const Text(
+                                'Have an approved officer account? Verify your email code',
+                              ),
+                            ),
                           ),
-                          label: LocalizedText(
-                            _loading
-                                ? (_signUp
-                                      ? 'Creating account...'
-                                      : 'Signing in...')
-                                : (_signUp ? 'Create account' : 'Sign in'),
-                          ),
-                        ),
                         if (_error != null)
                           Padding(
                             padding: const EdgeInsets.only(top: 12),
@@ -636,17 +774,6 @@ class _AuthPageState extends State<AuthPage> {
                               ),
                             ),
                           ),
-                        const SizedBox(height: 8),
-                        Center(
-                          child: TextButton(
-                            onPressed: _loading ? null : _toggleMode,
-                            child: Text(
-                              _signUp
-                                  ? 'Already have an account? Sign in'
-                                  : "New to GoviSense? Sign up",
-                            ),
-                          ),
-                        ),
                       ],
                     ),
                   ),

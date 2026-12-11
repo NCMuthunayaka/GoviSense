@@ -77,6 +77,7 @@ import { DataSourcesScreen } from "./DataSourcesScreen"
 import { EvaluationScreen } from "./EvaluationScreen"
 import { SettingsScreen } from "./SettingsScreen"
 import { LoginScreen } from "./LoginScreen"
+import { OfficerApprovalsScreen } from "../admin/OfficerApprovalsScreen"
 
 const officerNav = [
   ["Overview", Home],
@@ -87,6 +88,7 @@ const officerNav = [
   ["Decision history", History],
   ["Data sources", Database],
   ["Model evaluation", Target],
+  ["Officer approvals", UserRound],
 ] as const
 
 export function OfficerScreen({
@@ -110,7 +112,7 @@ export function OfficerScreen({
   const [selectedSeason, setSelectedSeason] = useState("Maha 2026")
   const [scenario, setScenario] = useState<"Low" | "Middle" | "High">("Middle")
   const [saved, setSaved] = useState(false)
-  const [page, setPage] = useState<OfficerPage>(initialRole === "Admin" ? "Data sources" : initialPage)
+  const [page, setPage] = useState<OfficerPage>(initialRole === "Admin" ? "Officer approvals" : initialPage)
   const [screenState, setScreenState] = useState<ScreenState>("ready")
   const [lastReport, setLastReport] = useState<GroundReport | null>(null)
   const [decision, setDecision] = useState("")
@@ -192,7 +194,7 @@ export function OfficerScreen({
         </div>
         <nav aria-label="Officer navigation">
           <span className="nav-caption">Workspace</span>
-          {officerNav.map(([label, Icon], index) => (
+          {officerNav.filter(([label]) => label !== "Officer approvals" || currentRole === "Admin").map(([label, Icon]) => (
             <button
               className={cx("nav-item", page === label && "nav-item--active")}
               type="button"
@@ -382,7 +384,7 @@ export function OfficerScreen({
                 } else if (selectedRole === "Admin") {
                   setCurrentRole("Admin")
                   setView("admin")
-                  setPage("Data sources")
+                  setPage("Officer approvals")
                 } else {
                   setCurrentRole("Officer")
                   setView("officer")
@@ -390,6 +392,8 @@ export function OfficerScreen({
                 }
               }}
             />
+          ) : page === "Officer approvals" && currentRole === "Admin" ? (
+            <OfficerApprovalsScreen />
           ) : page === "Overview" ? (
             forecastLoading || forecastError || !currentApiCropData ? (
               <ApiDataState loading={forecastLoading} error={forecastError} empty={!currentApiCropData} onRetry={reloadForecasts} />

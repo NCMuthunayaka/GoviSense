@@ -61,4 +61,60 @@ void main() {
     expect(auth.authenticated, isFalse);
     auth.dispose();
   });
+  test(
+    'officer registration stays unsigned until email verification',
+    () async {
+      final pendingDio = Dio();
+      pendingDio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            expect(options.path, '/api/auth/register');
+            expect(options.data['email'], 'officer@example.com');
+            handler.resolve(
+              Response(
+                requestOptions: options,
+                statusCode: 201,
+                data: {'status': 'pending_admin_approval'},
+              ),
+            );
+          },
+        ),
+      );
+      final auth = AuthRepository(dio: pendingDio);
+      final signedIn = await auth.register(
+        username: 'officer',
+        password: 'secure-password',
+        fullName: 'New Officer',
+        role: 'officer',
+        district: 'Anuradhapura',
+        contactEmail: 'officer@example.com',
+      );
+      expect(signedIn, isFalse);
+      expect(auth.authenticated, isFalse);
+      auth.dispose();
+    },
+  );
+  test('posts the officer code to the verification endpoint', () async {
+    final verificationDio = Dio();
+    verificationDio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          expect(options.path, '/api/auth/officer-registration/verify');
+          expect(options.data, {
+            'email': 'officer@example.com',
+            'code': '012345',
+          });
+          handler.resolve(
+            Response(requestOptions: options, data: {'status': 'verified'}),
+          );
+        },
+      ),
+    );
+    final auth = AuthRepository(dio: verificationDio);
+    await auth.verifyOfficerRegistration(
+      email: ' officer@example.com ',
+      code: '012345',
+    );
+    auth.dispose();
+  });
 }

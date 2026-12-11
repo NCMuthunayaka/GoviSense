@@ -160,8 +160,17 @@ Start the API locally:
 uvicorn --app-dir src govisense.api.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
+The backend loads `DATABASE_URL` from the repository-root `.env` for this
+direct local run. Use a local PostgreSQL URL here. For Railway, configure
+`DATABASE_URL` as a Railway service variable pointing to Neon; do not deploy or
+commit the local `.env`. Docker Compose uses its own `db` service URL.
+
 The interactive API documentation is available at
 `http://localhost:8000/docs` while the server is running.
+
+Tests create and drop temporary `govisense_test_*` databases. Set
+`TEST_DATABASE_URL` to local PostgreSQL before running them. The test fixture
+rejects remote database hosts, including Neon, to protect live data.
 
 ### Web dashboard
 
@@ -172,6 +181,22 @@ npm --prefix frontend run dev
 
 The Vite development server proxies API requests to the local backend. The
 dashboard supports officer, administrator, and farmer views.
+
+New officer registrations remain pending until an administrator approves them.
+After approval, the API emails a one-time verification code to the contact
+email entered at registration; the officer must verify that code before signing
+in. Password-reset tokens are also emailed and expire after 15 minutes. A reset
+email is sent to the officer contact email or, for other accounts, to the
+username if it is an email address.
+
+Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM`, and any required SMTP
+credentials in local `.env` and as Railway service variables. For Amazon SES,
+use `email-smtp.<region>.amazonaws.com`, an SES-generated SMTP username and
+password (not AWS access keys), and a verified sender address. SES sandbox
+accounts can only send to verified recipients; request production access for
+general delivery. For an SSL-only SMTP provider, set `SMTP_USE_SSL=true` and
+`SMTP_USE_TLS=false`. Email delivery cannot work until a reachable SMTP server
+and sender address are configured.
 
 ### Docker Compose
 
