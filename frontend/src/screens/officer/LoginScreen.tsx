@@ -44,6 +44,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
   const [verificationCode, setVerificationCode] = useState("")
   const [awaitingOfficerVerification, setAwaitingOfficerVerification] = useState(false)
   const [showPasswordRecovery, setShowPasswordRecovery] = useState(false)
+  const [rememberSession, setRememberSession] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [toastNotification, setToastNotification] = useState<{ title: string; message: string } | null>(null)
@@ -74,22 +75,35 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
     setHasPasswordError(false)
 
     if (awaitingOfficerVerification) {
+      const trimmedEmail = email.trim()
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmedEmail)) {
+        setErrorMessage("Enter the registered email address for your officer account.")
+        return
+      }
       if (!/^\d{6}$/.test(verificationCode.trim())) {
         setErrorMessage("Enter the 6-digit code sent to the email used as your username.")
         return
       }
       setIsLoading(true)
       try {
-        await verifyOfficerRegistration(email, verificationCode)
-        if (!email.trim() || !password) {
+        await verifyOfficerRegistration(trimmedEmail, verificationCode)
+        if (!password) {
           setAwaitingOfficerVerification(false)
           setMode("signin")
-          setPassword("")
+          setVerificationCode("")
           setErrorMessage("Email verified. You can now sign in with your username and password.")
           return
         }
-        const res = await loginUser(email, password, "Officer")
-        if (!res.success || !res.user) throw new Error(res.error || "Verification succeeded, but sign-in failed.")
+        const res = await loginUser(trimmedEmail, password, "Officer", rememberSession)
+        if (!res.success || !res.user) {
+          setAwaitingOfficerVerification(false)
+          setMode("signin")
+          setVerificationCode("")
+          const errorText = res.error || "Verification succeeded, but sign-in failed."
+          setErrorMessage(`Email verified. ${errorText}`)
+          setToastNotification({ title: "Email Verified", message: errorText })
+          return
+        }
         onLogin(res.user.role, res.user)
       } catch (err) {
         const errorText = err instanceof Error ? err.message : "Could not verify the officer code."
@@ -138,7 +152,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
     try {
       const res = mode === "signup"
         ? await registerUser({ full_name: fullName, role: "officer", district, username: email, password })
-        : await loginUser(email, password, role)
+        : await loginUser(email, password, role, rememberSession)
       if (res.pending) {
         setAwaitingOfficerVerification(true)
         setVerificationCode("")
@@ -288,6 +302,20 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
             <>
               <p role="status">Your officer account must be approved before the one-time code is sent to the email used as your username.</p>
               <label className="login-field">
+                <span>Officer email</span>
+                <div className="auth-input-shell">
+                  <Mail size={16} aria-hidden="true" />
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(event) => setEmail(event.target.value)}
+                    placeholder="name@agriculture.gov.lk"
+                    autoComplete="username"
+                  />
+                </div>
+              </label>
+              <label className="login-field">
                 <span>6-digit email verification code</span>
                 <div className="auth-input-shell">
                   <ShieldCheck size={16} aria-hidden="true" />
@@ -298,7 +326,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
                     maxLength={6}
                     required
                     value={verificationCode}
-                    onChange={(event) => setVerificationCode(event.target.value)}
+                    onChange={(event) => setVerificationCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
                     autoComplete="one-time-code"
                   />
                 </div>
@@ -406,6 +434,16 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
             )}
           </label>
           {mode === "signup" && <label className="login-field"><span>Confirm password</span><input type="password" required value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} placeholder="Re-enter password" /></label>}
+          {mode === "signin" && (
+            <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12px", color: "var(--ink-muted)", cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={rememberSession}
+                onChange={(event) => setRememberSession(event.target.checked)}
+              />
+              <span>Keep me signed in on this device</span>
+            </label>
+          )}
 
           <Button
             type="submit"
@@ -440,10 +478,6 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
             type="button"
             className="auth-inline-toggle"
             onClick={() => {
-              if (!email.trim()) {
-                setErrorMessage("Enter your officer username/email first.")
-                return
-              }
               setAwaitingOfficerVerification(true)
               setVerificationCode("")
               setErrorMessage(null)

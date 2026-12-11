@@ -18,6 +18,7 @@ import {
   Info,
   Layers,
   Leaf,
+  LogOut,
   MoreHorizontal,
   PencilLine,
   Plus,
@@ -56,7 +57,7 @@ import {
   logDecisionActionApi,
   fetchServerIdentity,
   getStoredAuthUser,
-  clearAuthSession,
+  logoutUser,
   useAlerts,
   addOfficerNoteApi,
   acknowledgeAlertApi,
@@ -98,6 +99,8 @@ export function OfficerScreen({
   onAddReport,
   initialRole = "Officer",
   initialPage = "Overview",
+  authenticatedUser,
+  onLogout,
 }: {
   view: View
   setView: (view: View) => void
@@ -105,6 +108,8 @@ export function OfficerScreen({
   onAddReport?: (report: GroundReport) => void
   initialRole?: "Officer" | "Admin"
   initialPage?: OfficerPage
+  authenticatedUser?: AuthUser | null
+  onLogout?: () => void | Promise<void>
 }) {
   const [currentRole, setCurrentRole] = useState<"Officer" | "Admin">(initialRole)
   const [selectedCrop, setSelectedCrop] = useState("Big onion")
@@ -120,7 +125,27 @@ export function OfficerScreen({
   const [decisionReceipt, setDecisionReceipt] = useState<Awaited<ReturnType<typeof logDecisionActionApi>> | null>(null)
   const { data: forecastData, loading: forecastLoading, error: forecastError, refetch: reloadForecasts } = useLatestForecasts()
   const isLiveApi = forecastData?.isLive === true
-  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => getStoredAuthUser())
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(() => authenticatedUser ?? getStoredAuthUser())
+
+  useEffect(() => {
+    setCurrentRole(initialRole)
+  }, [initialRole])
+
+  useEffect(() => {
+    if (authenticatedUser !== undefined) {
+      setCurrentUser(authenticatedUser)
+    }
+  }, [authenticatedUser])
+
+  const handleSignOut = async () => {
+    setProfileOpen(false)
+    if (onLogout) {
+      await onLogout()
+      return
+    }
+    await logoutUser()
+    window.location.reload()
+  }
   const [simulatedMetrics, setSimulatedMetrics] = useState<any>(null)
   const [alertsOpen, setAlertsOpen] = useState(false)
   const [profileOpen, setProfileOpen] = useState(false)
@@ -222,6 +247,14 @@ export function OfficerScreen({
             <Settings size={18} />
             <span>Settings</span>
           </button>
+          <button
+            className="nav-item"
+            type="button"
+            onClick={handleSignOut}
+          >
+            <LogOut size={18} />
+            <span>Sign out</span>
+          </button>
           <div className="profile-menu-wrap">
           <button className="profile-card" type="button" onClick={() => setProfileOpen((open) => !open)} title="Open profile menu">
             <span className="avatar">
@@ -246,7 +279,7 @@ export function OfficerScreen({
           </button>
           {profileOpen && <div className="profile-menu" role="menu">
             <div className="profile-menu__identity"><strong>{currentUser?.name || "Authenticated user"}</strong><small>{currentUser?.email || ""}</small><small>{currentUser?.role || currentRole}</small></div>
-            <button type="button" role="menuitem" onClick={() => { clearAuthSession(); window.location.reload() }}>Sign out</button>
+            <button type="button" role="menuitem" onClick={handleSignOut}>Sign out</button>
           </div>}
           </div>
         </div>

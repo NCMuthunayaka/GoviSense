@@ -4,7 +4,7 @@ import tailwindcss from "@tailwindcss/vite"
 import { fileURLToPath } from "node:url"
 import net from "node:net"
 
-const remoteBackend = "https://govisense-production.up.railway.app"
+const remoteBackend = "https://govisense-production-d900580f.up.railway.app"
 const localBackend = "http://127.0.0.1:8000"
 const explicitBackend = process.env.GOVISENSE_BACKEND_URL
 
