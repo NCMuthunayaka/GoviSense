@@ -25,6 +25,9 @@ async function readApi(path: string, params: Record<string, string | number | un
     if (value !== undefined) url.searchParams.set(key, String(value))
   }
   const response = await fetch(url.toString(), { headers: getAuthHeaders() })
+  if (response.status === 401 && getStoredAuthToken()) {
+    notifyAuthExpired()
+  }
   if (!response.ok) throw new Error(`Could not load ${path} (HTTP ${response.status})`)
   const data = await response.json()
   if (data === null || typeof data !== "object") throw new Error(`Invalid response from ${path}`)
@@ -604,7 +607,9 @@ export async function fetchConfidenceBadge(
 // ---------------------------------------------------------------------------
 
 export const AUTH_TOKEN_KEY = "govisense_auth_token"
+export const AUTH_REFRESH_KEY = "govisense_refresh_token"
 export const AUTH_USER_KEY = "govisense_auth_user"
+export const AUTH_EXPIRED_EVENT = "govisense:auth-expired"
 
 export interface AuthUser {
   email: string
@@ -627,7 +632,16 @@ export interface LoginResult {
 export function getStoredAuthToken(): string | null {
   if (typeof window === "undefined") return null
   try {
-    return localStorage.getItem(AUTH_TOKEN_KEY) || sessionStorage.getItem(AUTH_TOKEN_KEY)
+    return sessionStorage.getItem(AUTH_TOKEN_KEY) || localStorage.getItem(AUTH_TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
+
+export function getStoredRefreshToken(): string | null {
+  if (typeof window === "undefined") return null
+  try {
+    return sessionStorage.getItem(AUTH_REFRESH_KEY) || localStorage.getItem(AUTH_REFRESH_KEY)
   } catch {
     return null
   }
@@ -636,22 +650,44 @@ export function getStoredAuthToken(): string | null {
 export function getStoredAuthUser(): AuthUser | null {
   if (typeof window === "undefined") return null
   try {
-    const u = localStorage.getItem(AUTH_USER_KEY) || sessionStorage.getItem(AUTH_USER_KEY)
+    const u = sessionStorage.getItem(AUTH_USER_KEY) || localStorage.getItem(AUTH_USER_KEY)
     return u ? JSON.parse(u) : null
   } catch {
     return null
   }
 }
 
-export function saveAuthSession(token: string, user: AuthUser, persist: boolean = true) {
+export function isJwtExpired(token: string, nowMs: number = Date.now()): boolean {
+  const parts = token.split(".")
+  if (parts.length !== 3) return false
+  try {
+    const normalized = parts[1].replace(/-/g, "+").replace(/_/g, "/")
+    const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4)
+    const json = typeof atob === "function"
+      ? atob(padded)
+      : Buffer.from(padded, "base64").toString("utf8")
+    const claims = JSON.parse(json) as { exp?: unknown }
+    if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp)) return false
+    return claims.exp * 1000 <= nowMs
+  } catch {
+    return true
+  }
+}
+
+export function saveAuthSession(
+  token: string,
+  user: AuthUser,
+  persist: boolean = false,
+  refreshToken?: string | null,
+) {
   if (typeof window === "undefined") return
   try {
-    if (persist) {
-      localStorage.setItem(AUTH_TOKEN_KEY, token)
-      localStorage.setItem(AUTH_USER_KEY, JSON.stringify(user))
-    } else {
-      sessionStorage.setItem(AUTH_TOKEN_KEY, token)
-      sessionStorage.setItem(AUTH_USER_KEY, JSON.stringify(user))
+    clearAuthSession()
+    const target = persist ? localStorage : sessionStorage
+    target.setItem(AUTH_TOKEN_KEY, token)
+    target.setItem(AUTH_USER_KEY, JSON.stringify(user))
+    if (refreshToken) {
+      target.setItem(AUTH_REFRESH_KEY, refreshToken)
     }
   } catch { }
 }
@@ -660,10 +696,84 @@ export function clearAuthSession() {
   if (typeof window === "undefined") return
   try {
     localStorage.removeItem(AUTH_TOKEN_KEY)
+    localStorage.removeItem(AUTH_REFRESH_KEY)
     localStorage.removeItem(AUTH_USER_KEY)
     sessionStorage.removeItem(AUTH_TOKEN_KEY)
+    sessionStorage.removeItem(AUTH_REFRESH_KEY)
     sessionStorage.removeItem(AUTH_USER_KEY)
   } catch { }
+}
+
+export function notifyAuthExpired() {
+  clearAuthSession()
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    try {
+      window.dispatchEvent(new Event(AUTH_EXPIRED_EVENT))
+    } catch { }
+  }
+}
+
+export async function validateAuthSession(): Promise<AuthUser | null> {
+  const token = getStoredAuthToken()
+  const storedUser = getStoredAuthUser()
+  if (!token || !storedUser) {
+    clearAuthSession()
+    return null
+  }
+  if (isJwtExpired(token)) {
+    clearAuthSession()
+    return null
+  }
+  try {
+    const response = await fetch(apiUrl("/api/auth/me").toString(), {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    if (!response.ok) {
+      clearAuthSession()
+      return null
+    }
+    const data = await response.json().catch(() => null)
+    const rawUser = data && typeof data === "object"
+      ? (data.user && typeof data.user === "object" ? data.user : data)
+      : null
+    const roleRaw = typeof rawUser?.role === "string" ? rawUser.role.toLowerCase() : ""
+    if (!rawUser || !["officer", "admin"].includes(roleRaw)) {
+      clearAuthSession()
+      return null
+    }
+    const verifiedUser: AuthUser = {
+      email: String(rawUser.email || rawUser.username || storedUser.email || "").trim(),
+      role: roleRaw === "admin" ? "Admin" : "Officer",
+      name: String(rawUser.full_name || rawUser.name || storedUser.name || rawUser.username || "Authenticated user"),
+      designation: String(rawUser.designation || storedUser.designation || (roleRaw === "admin" ? "System Administrator" : "Agricultural Extension Officer")),
+      district: String(rawUser.district || storedUser.district || "Not available"),
+      officer_id: String(rawUser.officer_id || storedUser.officer_id || ""),
+    }
+    const persistedInLocal = Boolean(typeof window !== "undefined" && localStorage.getItem(AUTH_TOKEN_KEY))
+    saveAuthSession(token, verifiedUser, persistedInLocal, getStoredRefreshToken())
+    return verifiedUser
+  } catch {
+    clearAuthSession()
+    return null
+  }
+}
+
+export async function logoutUser(): Promise<void> {
+  const token = getStoredAuthToken()
+  const refreshToken = getStoredRefreshToken()
+  if (token) {
+    try {
+      await fetch(apiUrl("/api/auth/logout").toString(), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(refreshToken ? { refresh_token: refreshToken } : {}),
+      })
+    } catch { }
+  }
+  clearAuthSession()
 }
 
 export function getAuthHeaders(extraHeaders: Record<string, string> = {}): Record<string, string> {
@@ -678,7 +788,8 @@ export function getAuthHeaders(extraHeaders: Record<string, string> = {}): Recor
 export async function loginUser(
   email: string,
   password: string,
-  role?: "Officer" | "Admin" | "Farmer"
+  role?: "Officer" | "Admin" | "Farmer",
+  persist: boolean = false,
 ): Promise<LoginResult> {
   try {
     const res = await fetch(apiUrl("/api/auth/login").toString(), {
@@ -706,27 +817,33 @@ export async function loginUser(
     }
     const data = await res.json()
     const token = typeof data.access_token === "string" ? data.access_token : ""
+    const refreshToken = typeof data.refresh_token === "string" ? data.refresh_token : null
     const rawUser = data.user
     const returnedRole = typeof rawUser?.role === "string" ? rawUser.role.toLowerCase() : ""
     if (!token || !rawUser || !["officer", "admin", "farmer"].includes(returnedRole)) {
       return { success: false, error: "Authentication response was incomplete." }
     }
+    if (returnedRole === "farmer" && role && role !== "Farmer") {
+      return {
+        success: false,
+        error: "This account belongs to the Farmer workspace. Please sign in through the Farmer mobile app.",
+      }
+    }
     const user: AuthUser = {
-      email: String(rawUser.email || email).trim(),
+      email: String(rawUser.email || rawUser.username || email).trim(),
       role: returnedRole === "admin" ? "Admin" : returnedRole === "farmer" ? "Farmer" : "Officer",
-      name: String(rawUser.name || "Authenticated user"),
-      designation: String(rawUser.designation || "Authenticated user"),
+      name: String(rawUser.full_name || rawUser.name || rawUser.username || "Authenticated user"),
+      designation: String(rawUser.designation || (returnedRole === "admin" ? "System Administrator" : returnedRole === "farmer" ? "Registered Farmer" : "Agricultural Extension Officer")),
       district: String(rawUser.district || "Not available"),
       officer_id: String(rawUser.officer_id || ""),
     }
-    saveAuthSession(token, user)
+    saveAuthSession(token, user, persist, refreshToken)
     return {
       success: true,
       token,
       user,
     }
   } catch (err) {
-    // If backend cannot be reached, validate credentials with authorized baseline
     return {
       success: false,
       error: "Authentication failed. Server is unreachable or credentials are invalid.",

@@ -450,3 +450,115 @@ test("harvest IDs come from accepted backend responses", async () => {
   globalThis.fetch = async () => Response.json({ status: "ACCEPTED" })
   await assert.rejects(() => api.submitHarvestReportApi(payload), /could not be confirmed/)
 })
+
+test("web auth session validation rejects expired or unauthorized sessions and logout revokes tokens", async () => {
+  const makeStorage = () => {
+    const map = new Map()
+    return {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      removeItem: (k) => map.delete(k),
+    }
+  }
+  const prevLocal = globalThis.localStorage
+  const prevSession = globalThis.sessionStorage
+  globalThis.localStorage = makeStorage()
+  globalThis.sessionStorage = makeStorage()
+  try {
+    const makeJwt = (expSec) =>
+      `hdr.${Buffer.from(JSON.stringify({ exp: expSec })).toString("base64url")}.sig`
+    const expiredJwt = makeJwt(Math.floor(Date.now() / 1000) - 60)
+    const validJwt = makeJwt(Math.floor(Date.now() / 1000) + 3600)
+
+    assert.equal(api.isJwtExpired(expiredJwt), true)
+    assert.equal(api.isJwtExpired(validJwt), false)
+
+    // Expired JWT in localStorage is rejected and cleared immediately
+    api.saveAuthSession(expiredJwt, {
+      email: "officer@example.test",
+      role: "Officer",
+      name: "Officer",
+      designation: "Officer",
+      district: "Anuradhapura",
+      officer_id: "OFF-1",
+    }, true)
+    let calledMe = false
+    globalThis.fetch = async () => {
+      calledMe = true
+      return Response.json({ role: "officer" })
+    }
+    assert.equal(await api.validateAuthSession(), null)
+    assert.equal(calledMe, false)
+    assert.equal(api.getStoredAuthToken(), null)
+
+    // Valid token rejected by /api/auth/me (401) is cleared
+    api.saveAuthSession(validJwt, {
+      email: "officer@example.test",
+      role: "Officer",
+      name: "Officer",
+      designation: "Officer",
+      district: "Anuradhapura",
+      officer_id: "OFF-1",
+    }, false, "refresh-1")
+    globalThis.fetch = async () => new Response("unauthorized", { status: 401 })
+    assert.equal(await api.validateAuthSession(), null)
+    assert.equal(api.getStoredAuthToken(), null)
+
+    // Valid token accepted by /api/auth/me returns verified user
+    api.saveAuthSession(validJwt, {
+      email: "admin@example.test",
+      role: "Admin",
+      name: "Old Name",
+      designation: "Admin",
+      district: "HQ",
+      officer_id: "ADM-1",
+    }, false, "refresh-2")
+    globalThis.fetch = async (input) => {
+      assert.equal(new URL(input).pathname, "/api/auth/me")
+      return Response.json({
+        username: "admin@example.test",
+        role: "admin",
+        full_name: "Verified Admin",
+        district: "National / HQ",
+      })
+    }
+    const verified = await api.validateAuthSession()
+    assert.equal(verified?.role, "Admin")
+    assert.equal(verified?.name, "Verified Admin")
+
+    // Logout calls /api/auth/logout with bearer and refresh token, then clears storage
+    let logoutCall = null
+    globalThis.fetch = async (input, options) => {
+      logoutCall = {
+        path: new URL(input).pathname,
+        auth: options.headers.Authorization,
+        body: JSON.parse(options.body),
+      }
+      return Response.json({ status: "LOGGED_OUT" })
+    }
+    await api.logoutUser()
+    assert.deepEqual(logoutCall, {
+      path: "/api/auth/logout",
+      auth: `Bearer ${validJwt}`,
+      body: { refresh_token: "refresh-2" },
+    })
+    assert.equal(api.getStoredAuthToken(), null)
+    assert.equal(api.getStoredAuthUser(), null)
+
+    // loginUser defaults to sessionStorage (not localStorage)
+    globalThis.fetch = async () =>
+      Response.json({
+        access_token: validJwt,
+        refresh_token: "refresh-3",
+        user: { username: "officer@example.test", full_name: "Nimal", role: "officer", district: "Anuradhapura" },
+      })
+    const res = await api.loginUser("officer@example.test", "secret", "Officer")
+    assert.equal(res.success, true)
+    assert.equal(res.user?.name, "Nimal")
+    assert.equal(globalThis.sessionStorage.getItem(api.AUTH_TOKEN_KEY), validJwt)
+    assert.equal(globalThis.localStorage.getItem(api.AUTH_TOKEN_KEY), null)
+  } finally {
+    globalThis.localStorage = prevLocal
+    globalThis.sessionStorage = prevSession
+  }
+})

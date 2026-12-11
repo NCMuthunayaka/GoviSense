@@ -1,14 +1,49 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useCallback } from "react"
 import type { View } from "./types"
 import { OfficerScreen } from "./screens/officer/OfficerScreen"
 import { FarmerScreen } from "./screens/farmer/FarmerScreen"
 import { LoginScreen } from "./screens/officer/LoginScreen"
-import { getStoredAuthToken, getStoredAuthUser } from "./api"
+import {
+  AUTH_EXPIRED_EVENT,
+  clearAuthSession,
+  getStoredAuthToken,
+  getStoredAuthUser,
+  isJwtExpired,
+  logoutUser,
+  validateAuthSession,
+  type AuthUser,
+} from "./api"
+
+type AuthStatus = "checking" | "authenticated" | "unauthenticated"
 
 export default function App() {
-  const [, setAuthVersion] = useState(0)
-  const storedUser = getStoredAuthUser()
-  const authenticated = Boolean(getStoredAuthToken() && storedUser && (storedUser.role === "Officer" || storedUser.role === "Admin"))
+  const [authStatus, setAuthStatus] = useState<AuthStatus>(() => {
+    const token = getStoredAuthToken()
+    const storedUser = getStoredAuthUser()
+    if (
+      !token ||
+      !storedUser ||
+      (storedUser.role !== "Officer" && storedUser.role !== "Admin") ||
+      isJwtExpired(token)
+    ) {
+      clearAuthSession()
+      return "unauthenticated"
+    }
+    return "checking"
+  })
+  const [authUser, setAuthUser] = useState<AuthUser | null>(() => {
+    const token = getStoredAuthToken()
+    const storedUser = getStoredAuthUser()
+    if (
+      !token ||
+      !storedUser ||
+      (storedUser.role !== "Officer" && storedUser.role !== "Admin") ||
+      isJwtExpired(token)
+    ) {
+      return null
+    }
+    return storedUser
+  })
   const [view, setView] = useState<View>(() => {
     if (typeof window !== "undefined") {
       const params = new URLSearchParams(window.location.search)
@@ -20,14 +55,57 @@ export default function App() {
     return "officer"
   })
 
-  const handleSetView = (newView: View) => {
+  const handleSetView = useCallback((newView: View) => {
     setView(newView)
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href)
       url.searchParams.set("view", newView)
       window.history.pushState({}, "", url)
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    if (authStatus !== "checking") return
+    let active = true
+    validateAuthSession().then((verifiedUser) => {
+      if (!active) return
+      if (!verifiedUser) {
+        setAuthUser(null)
+        setAuthStatus("unauthenticated")
+        return
+      }
+      setAuthUser(verifiedUser)
+      setAuthStatus("authenticated")
+      if (verifiedUser.role === "Admin" && view !== "admin" && view !== "farmer") {
+        handleSetView("admin")
+      } else if (verifiedUser.role === "Officer" && view === "admin") {
+        handleSetView("officer")
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [authStatus, handleSetView, view])
+
+  useEffect(() => {
+    const handleAuthExpired = () => {
+      setAuthUser(null)
+      setAuthStatus("unauthenticated")
+    }
+    window.addEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired)
+    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleAuthExpired)
+  }, [])
+
+  const handleLogout = useCallback(async () => {
+    await logoutUser()
+    setAuthUser(null)
+    setAuthStatus("unauthenticated")
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href)
+      url.searchParams.delete("view")
+      window.history.replaceState({}, "", url.pathname + url.search)
+    }
+  }, [])
 
   const [isOnline, setIsOnline] = useState<boolean>(() => {
     return typeof navigator !== "undefined" ? navigator.onLine : true
@@ -44,8 +122,29 @@ export default function App() {
     }
   }, [])
 
-  if (!authenticated) {
-    return <div className="auth-gate"><LoginScreen onLogin={(role) => { setAuthVersion((value) => value + 1); handleSetView(role === "Admin" ? "admin" : "officer") }} /></div>
+  if (authStatus === "checking") {
+    return (
+      <div className="auth-gate" style={{ minHeight: "100vh", display: "grid", placeItems: "center" }}>
+        <p role="status" style={{ color: "var(--ink-muted)", fontSize: "14px" }}>
+          Verifying session...
+        </p>
+      </div>
+    )
+  }
+
+  if (authStatus !== "authenticated" || !authUser) {
+    return (
+      <div className="auth-gate">
+        <LoginScreen
+          onLogin={(role, user) => {
+            if (user) setAuthUser(user)
+            else setAuthUser(getStoredAuthUser())
+            setAuthStatus("authenticated")
+            handleSetView(role === "Admin" ? "admin" : "officer")
+          }}
+        />
+      </div>
+    )
   }
 
   return (
@@ -68,18 +167,24 @@ export default function App() {
       )}
       {view === "officer" && (
         <OfficerScreen
+          key="officer"
           view={view}
           setView={handleSetView}
-          initialRole="Officer"
-          initialPage="Overview"
+          initialRole={authUser.role === "Admin" ? "Admin" : "Officer"}
+          initialPage={authUser.role === "Admin" ? "Officer approvals" : "Overview"}
+          authenticatedUser={authUser}
+          onLogout={handleLogout}
         />
       )}
       {view === "admin" && (
         <OfficerScreen
+          key="admin"
           view={view}
           setView={handleSetView}
           initialRole="Admin"
           initialPage="Officer approvals"
+          authenticatedUser={authUser}
+          onLogout={handleLogout}
         />
       )}
       {view === "farmer" && (

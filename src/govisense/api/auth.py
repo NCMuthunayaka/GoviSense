@@ -836,7 +836,7 @@ def verify_officer_registration(
         raise HTTPException(status_code=400, detail="The registration code is expired or unavailable. Ask an administrator to resend it.")
 
     email = (state.officer_email or "").strip().lower()
-    expected_hash = _officer_registration_code_hash(email, payload.code)
+    expected_hash = _officer_registration_code_hash(email, payload.code.strip())
     if not hmac.compare_digest(state.officer_registration_code_hash, expected_hash):
         state.officer_registration_code_attempts += 1
         state.updated_at = now
@@ -857,6 +857,7 @@ def list_pending_officer_registrations(
     _admin: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> List[PendingOfficerReview]:
+    _ensure_tables(db)
     rows = (
         db.query(User, UserSecurityStateModel)
         .join(
@@ -869,7 +870,11 @@ def list_pending_officer_registrations(
             UserSecurityStateModel.officer_approval_required.is_(True),
             UserSecurityStateModel.officer_verified.is_(False),
         )
-        .order_by(UserSecurityStateModel.officer_approved.asc(), User.id.asc())
+        .order_by(
+            UserSecurityStateModel.officer_approved.asc(),
+            User.created_at.asc(),
+            User.user_id.asc(),
+        )
         .all()
     )
     return [
@@ -930,7 +935,7 @@ def approve_officer_registration(
         _logger.exception("Could not send officer registration code")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Officer approved, but the email could not be sent. Check SMTP configuration and retry.",
+            detail="Officer approved, but the email could not be sent. Check email delivery configuration and retry.",
         ) from exc
 
     return {"status": "code_sent"}

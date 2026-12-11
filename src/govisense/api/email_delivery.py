@@ -15,13 +15,17 @@ class EmailDeliveryError(RuntimeError):
     """Raised when the configured email provider cannot deliver a message."""
 
 
+def _clean_env(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
+        value = value[1:-1].strip()
+    return value
+
+
 def is_email_delivery_configured() -> bool:
-    if os.getenv("RESEND_API_KEY", "").strip():
-        return bool(os.getenv("EMAIL_FROM", "").strip())
-    return bool(
-        os.getenv("SMTP_HOST", "").strip()
-        and os.getenv("SMTP_FROM", "").strip()
-    )
+    if _clean_env("RESEND_API_KEY"):
+        return bool(_clean_env("EMAIL_FROM"))
+    return bool(_clean_env("SMTP_HOST") and _clean_env("SMTP_FROM"))
 
 
 def send_officer_registration_code(
@@ -59,11 +63,11 @@ def send_password_reset_code(
 
 
 def _build_message(recipient: str, subject: str, body: str) -> EmailMessage:
-    resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
+    resend_api_key = _clean_env("RESEND_API_KEY")
     sender = (
-        os.getenv("EMAIL_FROM", "").strip()
+        _clean_env("EMAIL_FROM")
         if resend_api_key
-        else os.getenv("SMTP_FROM", "").strip()
+        else _clean_env("SMTP_FROM")
     )
     if not sender:
         sender_name = "EMAIL_FROM" if resend_api_key else "SMTP_FROM"
@@ -78,7 +82,7 @@ def _build_message(recipient: str, subject: str, body: str) -> EmailMessage:
 
 
 def _send_message(message: EmailMessage) -> None:
-    resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
+    resend_api_key = _clean_env("RESEND_API_KEY")
     if resend_api_key:
         _send_with_resend(message, resend_api_key)
         return
@@ -86,7 +90,7 @@ def _send_message(message: EmailMessage) -> None:
 
 
 def _send_with_resend(message: EmailMessage, api_key: str) -> None:
-    sender = os.getenv("EMAIL_FROM", "").strip()
+    sender = _clean_env("EMAIL_FROM")
     if not sender:
         raise EmailDeliveryError("EMAIL_FROM must be configured when using Resend.")
 
@@ -102,6 +106,8 @@ def _send_with_resend(message: EmailMessage, api_key: str) -> None:
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": "GoviSense/1.0",
         },
         method="POST",
     )
@@ -128,6 +134,8 @@ def _send_with_resend(message: EmailMessage, api_key: str) -> None:
             )
             if isinstance(value, str) and value.strip()
         )[:500]
+        if not provider_error and response_body.strip():
+            provider_error = " ".join(response_body.split())[:500]
         detail = f": {provider_error}" if provider_error else ""
         raise EmailDeliveryError(
             f"Resend email delivery failed (HTTP {exc.code}){detail}."
@@ -137,11 +145,11 @@ def _send_with_resend(message: EmailMessage, api_key: str) -> None:
 
 
 def _send_with_smtp(message: EmailMessage) -> None:
-    host = os.getenv("SMTP_HOST", "").strip()
-    if not host or not os.getenv("SMTP_FROM", "").strip():
+    host = _clean_env("SMTP_HOST")
+    if not host or not _clean_env("SMTP_FROM"):
         raise EmailDeliveryError("SMTP_HOST and SMTP_FROM must be configured.")
 
-    username = os.getenv("SMTP_USERNAME", "").strip()
+    username = _clean_env("SMTP_USERNAME")
     password = os.getenv("SMTP_PASSWORD", "")
     if bool(username) != bool(password):
         raise EmailDeliveryError("SMTP_USERNAME and SMTP_PASSWORD must be configured together.")

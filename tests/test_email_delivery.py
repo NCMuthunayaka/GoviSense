@@ -33,10 +33,53 @@ class EmailDeliveryTests(unittest.TestCase):
         payload = json.loads(request.data)
         self.assertEqual(request.full_url, "https://api.resend.com/emails")
         self.assertEqual(request.get_header("Authorization"), "Bearer re_test_key")
+        self.assertEqual(request.get_header("Accept"), "application/json")
+        self.assertEqual(request.get_header("User-agent"), "GoviSense/1.0")
         self.assertEqual(payload["from"], "noreply@example.test")
         self.assertEqual(payload["to"], ["user@example.test"])
         self.assertIn("012345", payload["text"])
         send_smtp.assert_not_called()
+
+    def test_resend_strips_accidental_surrounding_quotes_in_env_values(self):
+        response = MagicMock()
+        response.__enter__.return_value.status = 200
+        environment = {
+            "RESEND_API_KEY": '"re_quoted_key"',
+            "EMAIL_FROM": '"noreply@example.test"',
+        }
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            patch("govisense.api.email_delivery.urllib.request.urlopen", return_value=response) as urlopen,
+        ):
+            self.assertTrue(is_email_delivery_configured())
+            send_password_reset_code("user@example.test", "012345", 5)
+
+        request = urlopen.call_args.args[0]
+        payload = json.loads(request.data)
+        self.assertEqual(request.get_header("Authorization"), "Bearer re_quoted_key")
+        self.assertEqual(payload["from"], "noreply@example.test")
+
+    def test_resend_plain_text_error_body_is_reported(self):
+        response_error = HTTPError(
+            "https://api.resend.com/emails",
+            403,
+            "Forbidden",
+            {},
+            BytesIO(b"error code: 1010"),
+        )
+        with (
+            patch.dict(
+                os.environ,
+                {"RESEND_API_KEY": "re_test_key", "EMAIL_FROM": "noreply@example.test"},
+                clear=True,
+            ),
+            patch(
+                "govisense.api.email_delivery.urllib.request.urlopen",
+                side_effect=response_error,
+            ),
+        ):
+            with self.assertRaisesRegex(EmailDeliveryError, "HTTP 403.*error code: 1010"):
+                send_password_reset_code("user@example.test", "012345", 5)
 
     def test_resend_rejection_is_reported_without_smtp_fallback(self):
         response_error = HTTPError(
