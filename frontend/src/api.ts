@@ -620,6 +620,8 @@ export interface LoginResult {
   token?: string
   user?: AuthUser
   error?: string
+  pending?: boolean
+  message?: string
 }
 
 export function getStoredAuthToken(): string | null {
@@ -747,6 +749,13 @@ export async function registerUser(payload: {
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) return { success: false, error: data.detail || `Registration failed (HTTP ${res.status}).` }
+    if (data.status === "pending_admin_approval") {
+      return {
+        success: true,
+        pending: true,
+        message: typeof data.message === "string" ? data.message : "Your officer registration is waiting for administrator approval.",
+      }
+    }
     const token = typeof data.access_token === "string" ? data.access_token : ""
     const rawUser = data.user
     const returnedRole = typeof rawUser?.role === "string" ? rawUser.role.toLowerCase() : payload.role
@@ -763,6 +772,129 @@ export async function registerUser(payload: {
     return { success: true, token, user }
   } catch {
     return { success: false, error: "Registration failed. Check your connection and try again." }
+  }
+}
+
+export async function verifyOfficerRegistration(email: string, code: string): Promise<void> {
+  const response = await fetch(apiUrl("/api/auth/officer-registration/verify").toString(), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: email.trim(), code: code.trim() }),
+  })
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}))
+    throw new Error(typeof data.detail === "string" ? data.detail : `Verification failed (HTTP ${response.status}).`)
+  }
+}
+
+async function postPasswordRecovery(
+  path: string,
+  payload: Record<string, string>,
+): Promise<Record<string, unknown>> {
+  const response = await fetch(apiUrl(path).toString(), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  const data: unknown = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const detail = data && typeof data === "object" && "detail" in data ? data.detail : null
+    const message = typeof detail === "string"
+      ? detail
+      : Array.isArray(detail)
+      ? detail.map((item) => item && typeof item === "object" && "msg" in item ? item.msg : "").filter(Boolean).join(" ")
+      : `Password recovery failed (HTTP ${response.status}).`
+    throw new Error(message)
+  }
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    throw new Error("Invalid password recovery response.")
+  }
+  return data as Record<string, unknown>
+}
+
+export async function requestPasswordReset(email: string): Promise<void> {
+  const data = await postPasswordRecovery("/api/auth/forgot-password", { email: email.trim() })
+  if (data.status !== "RESET_REQUESTED") {
+    throw new Error("The password recovery request could not be confirmed.")
+  }
+}
+
+export async function verifyPasswordResetOtp(email: string, otp: string): Promise<string> {
+  const data = await postPasswordRecovery("/api/auth/verify-password-reset-otp", {
+    email: email.trim(),
+    otp: otp.trim(),
+  })
+  if (data.status !== "OTP_VERIFIED" || typeof data.reset_token !== "string" || !data.reset_token) {
+    throw new Error("The reset code could not be verified.")
+  }
+  return data.reset_token
+}
+
+export async function resetPassword(
+  token: string,
+  newPassword: string,
+  confirmPassword: string,
+): Promise<void> {
+  const data = await postPasswordRecovery("/api/auth/reset-password", {
+    token,
+    new_password: newPassword,
+    confirm_password: confirmPassword,
+  })
+  if (data.status !== "PASSWORD_RESET") {
+    throw new Error("The password reset could not be confirmed.")
+  }
+}
+
+export interface PendingOfficerRegistration {
+  username: string
+  full_name: string | null
+  email: string
+  district: string | null
+  approved: boolean
+  code_expires_at: string | null
+}
+
+export async function fetchPendingOfficerRegistrations(): Promise<PendingOfficerRegistration[]> {
+  const response = await fetch(apiUrl("/api/auth/admin/officers/pending").toString(), {
+    headers: getAuthHeaders(),
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    throw new Error(typeof data.detail === "string" ? data.detail : `Could not load officer registrations (HTTP ${response.status}).`)
+  }
+  if (!Array.isArray(data)) throw new Error("Invalid officer registrations response.")
+  return data.map((row): PendingOfficerRegistration => {
+    if (
+      !row ||
+      typeof row !== "object" ||
+      typeof row.username !== "string" ||
+      (row.full_name !== null && typeof row.full_name !== "string") ||
+      typeof row.email !== "string" ||
+      (row.district !== null && typeof row.district !== "string") ||
+      typeof row.approved !== "boolean" ||
+      (row.code_expires_at !== null && typeof row.code_expires_at !== "string")
+    ) {
+      throw new Error("Invalid officer registration record.")
+    }
+    return {
+      username: row.username,
+      full_name: row.full_name,
+      email: row.email,
+      district: row.district,
+      approved: row.approved,
+      code_expires_at: row.code_expires_at,
+    }
+  })
+}
+
+export async function approveOfficerRegistration(username: string): Promise<void> {
+  const response = await fetch(
+    apiUrl(`/api/auth/admin/officers/${encodeURIComponent(username)}/approve`).toString(),
+    { method: "POST", headers: getAuthHeaders() },
+  )
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}))
+    throw new Error(typeof data.detail === "string" ? data.detail : `Could not approve officer (HTTP ${response.status}).`)
   }
 }
 

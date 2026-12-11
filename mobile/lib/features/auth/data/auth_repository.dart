@@ -100,14 +100,13 @@ class AuthRepository extends ChangeNotifier {
     await _finishSignIn(response);
   }
 
-  /// Self-service sign-up for farmers and officers; signs the user in on success.
-  Future<void> register({
+  /// Farmers are signed in immediately; officers wait for admin approval.
+  Future<bool> register({
     required String username,
     required String password,
     required String fullName,
     required String role,
     required String district,
-    String? officerCode,
     bool termsAccepted = true,
     bool privacyAccepted = true,
   }) async {
@@ -121,11 +120,21 @@ class AuthRepository extends ChangeNotifier {
         'district': district,
         'terms_accepted': termsAccepted,
         'privacy_accepted': privacyAccepted,
-        if (officerCode != null && officerCode.trim().isNotEmpty)
-          'officer_code': officerCode.trim(),
       },
     );
+    if (response.data?['status'] == 'pending_admin_approval') return false;
     await _finishSignIn(response);
+    return true;
+  }
+
+  Future<void> verifyOfficerRegistration({
+    required String email,
+    required String code,
+  }) async {
+    await _client.post<Map<String, dynamic>>(
+      '/api/auth/officer-registration/verify',
+      data: {'email': email.trim(), 'code': code.trim()},
+    );
   }
 
   Future<bool> refreshSession() async {
@@ -152,25 +161,51 @@ class AuthRepository extends ChangeNotifier {
     }
   }
 
-  Future<Map<String, dynamic>> forgotPassword(
-    String username, {
-    String channel = 'email',
-  }) async {
+  Future<void> forgotPassword(String email) async {
     final res = await _client.post<Map<String, dynamic>>(
       '/api/auth/forgot-password',
-      data: {'username': username.trim(), 'channel': channel},
+      data: {'email': email.trim()},
     );
-    return Map<String, dynamic>.from(res.data ?? const {});
+    if (res.data?['status'] != 'RESET_REQUESTED') {
+      throw const FormatException(
+        'The password recovery request could not be confirmed.',
+      );
+    }
+  }
+
+  Future<String> verifyPasswordResetOtp({
+    required String email,
+    required String otp,
+  }) async {
+    final res = await _client.post<Map<String, dynamic>>(
+      '/api/auth/verify-password-reset-otp',
+      data: {'email': email.trim(), 'otp': otp.trim()},
+    );
+    final token = res.data?['reset_token'];
+    if (res.data?['status'] != 'OTP_VERIFIED' ||
+        token is! String ||
+        token.isEmpty) {
+      throw const FormatException('The reset code could not be verified.');
+    }
+    return token;
   }
 
   Future<void> resetPassword({
     required String token,
     required String newPassword,
+    required String confirmPassword,
   }) async {
-    await _client.post<Map<String, dynamic>>(
+    final res = await _client.post<Map<String, dynamic>>(
       '/api/auth/reset-password',
-      data: {'token': token.trim(), 'new_password': newPassword},
+      data: {
+        'token': token.trim(),
+        'new_password': newPassword,
+        'confirm_password': confirmPassword,
+      },
     );
+    if (res.data?['status'] != 'PASSWORD_RESET') {
+      throw const FormatException('The password reset could not be confirmed.');
+    }
   }
 
   Future<void> changePassword({
@@ -179,10 +214,7 @@ class AuthRepository extends ChangeNotifier {
   }) async {
     await _client.post<Map<String, dynamic>>(
       '/api/auth/change-password',
-      data: {
-        'current_password': currentPassword,
-        'new_password': newPassword,
-      },
+      data: {'current_password': currentPassword, 'new_password': newPassword},
       options: Options(
         headers: {
           if (_accessToken != null) 'Authorization': 'Bearer $_accessToken',

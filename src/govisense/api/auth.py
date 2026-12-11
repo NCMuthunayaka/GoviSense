@@ -22,6 +22,7 @@ import hashlib
 import secrets
 import uuid
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, Optional, List, Union
 
@@ -29,10 +30,16 @@ from fastapi import APIRouter, Body, Depends, HTTPException, status, Request
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, ExpiredSignatureError, jwt
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from govisense.db.session import get_db
+from govisense.api.email_delivery import (
+    EmailDeliveryError,
+    is_email_delivery_configured,
+    send_officer_registration_code,
+    send_password_reset_code,
+)
 from govisense.db.models import (
     User,
     RevokedTokenModel,
@@ -59,8 +66,14 @@ ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30"))
 REFRESH_TOKEN_EXPIRE_DAYS = int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "7"))
 RESET_TOKEN_EXPIRE_MINUTES = int(os.getenv("RESET_TOKEN_EXPIRE_MINUTES", "15"))
+PASSWORD_RESET_OTP_EXPIRE_MINUTES = int(os.getenv("PASSWORD_RESET_OTP_EXPIRE_MINUTES", "5"))
+PASSWORD_RESET_GRANT_EXPIRE_MINUTES = int(os.getenv("PASSWORD_RESET_GRANT_EXPIRE_MINUTES", "5"))
+PASSWORD_RESET_MAX_ATTEMPTS = int(os.getenv("PASSWORD_RESET_MAX_ATTEMPTS", "5"))
 AUTH_LOCKOUT_THRESHOLD = int(os.getenv("AUTH_LOCKOUT_THRESHOLD", "5"))
 AUTH_LOCKOUT_SECONDS = int(os.getenv("AUTH_LOCKOUT_SECONDS", "900"))
+OFFICER_REGISTRATION_CODE_EXPIRE_MINUTES = int(
+    os.getenv("OFFICER_REGISTRATION_CODE_EXPIRE_MINUTES", "15")
+)
 
 # Password context handled directly via bcrypt (avoids passlib 1.7.4 + bcrypt >=4.0 wrap bug)
 pwd_context = None
@@ -87,7 +100,8 @@ class RegisterRequest(BaseModel):
     role: str = Field(..., description="farmer or officer")
     district: str = Field(default="Anuradhapura")
     phone_number: Optional[str] = Field(default=None, max_length=32)
-    officer_code: Optional[str] = Field(default=None, description="Required for officers only if OFFICER_SIGNUP_CODE is set")
+    email: Optional[str] = Field(default=None, max_length=254)
+    officer_code: Optional[str] = Field(default=None, description="Deprecated; officer registrations require admin approval")
     terms_accepted: bool = Field(default=True)
     privacy_accepted: bool = Field(default=True)
 
@@ -101,13 +115,18 @@ class LogoutRequest(BaseModel):
 
 
 class ForgotPasswordRequest(BaseModel):
-    username: str = Field(..., min_length=1)
-    channel: str = Field(default="email")
+    email: str = Field(..., min_length=3, max_length=254)
+
+
+class VerifyPasswordResetOTPRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+    otp: str = Field(..., min_length=6, max_length=6)
 
 
 class ResetPasswordRequest(BaseModel):
     token: str = Field(..., min_length=1)
     new_password: str = Field(..., min_length=8, max_length=72)
+    confirm_password: str = Field(..., min_length=8, max_length=72)
 
 
 class ChangePasswordRequest(BaseModel):
@@ -136,6 +155,7 @@ class UserProfile(BaseModel):
     id: int
     username: str
     role: str
+    email: Optional[str] = None
     full_name: Optional[str] = None
     phone_number: Optional[str] = None
     district: Optional[str] = "Anuradhapura"
@@ -147,6 +167,27 @@ class UserProfile(BaseModel):
     terms_accepted: bool = False
     officer_verified: bool = False
     consent_withdrawn: bool = False
+
+
+class OfficerRegistrationPending(BaseModel):
+    status: str
+    message: str
+    username: str
+    email: str
+
+
+class OfficerCodeVerificationRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=254)
+    code: str = Field(..., min_length=6, max_length=6)
+
+
+class PendingOfficerReview(BaseModel):
+    username: str
+    full_name: Optional[str] = None
+    email: str
+    district: Optional[str] = None
+    approved: bool
+    code_expires_at: Optional[datetime] = None
 
 
 class TokenPair(BaseModel):
@@ -250,6 +291,29 @@ def _get_or_create_security_state(db: Session, username: str) -> UserSecuritySta
     return state
 
 
+def _find_user_by_registered_email(db: Session, email: str) -> Optional[User]:
+    return (
+        db.query(User)
+        .outerjoin(
+            UserSecurityStateModel,
+            func.lower(UserSecurityStateModel.username) == func.lower(User.username),
+        )
+        .filter(
+            or_(
+                func.lower(User.username) == email,
+                func.lower(UserSecurityStateModel.officer_email) == email,
+            )
+        )
+        .first()
+    )
+
+
+def _clear_password_reset_otp(state: UserSecurityStateModel) -> None:
+    state.password_reset_otp_hash = None
+    state.password_reset_otp_expires_at = None
+    state.password_reset_otp_attempts = 0
+
+
 def _build_user_profile(db: Session, user: User) -> UserProfile:
     state = None
     try:
@@ -266,6 +330,7 @@ def _build_user_profile(db: Session, user: User) -> UserProfile:
         id=user.id or 1,
         username=user.username,
         role=user.role,
+        email=state.officer_email if state else None,
         full_name=user.full_name,
         phone_number=user.phone_number,
         district=user.district,
@@ -278,6 +343,34 @@ def _build_user_profile(db: Session, user: User) -> UserProfile:
         officer_verified=bool(state.officer_verified) if state else (user.role in ("officer", "admin")),
         consent_withdrawn=bool(state.consent_withdrawn) if state else False,
     )
+
+
+def _enforce_officer_registration_status(db: Session, user: User) -> None:
+    if user.role != "officer":
+        return
+    state = _get_or_create_security_state(db, user.username)
+    if not state.officer_approval_required:
+        return
+    if not state.officer_approved:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Your officer account is waiting for administrator approval.",
+        )
+    if not state.officer_verified:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Verify the code sent to your email before signing in.",
+        )
+
+
+def _officer_registration_code_hash(email: str, code: str) -> str:
+    message = f"officer-registration:{email.strip().lower()}:{code}".encode("utf-8")
+    return hmac.new(SECRET_KEY.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def _password_reset_otp_hash(username: str, otp: str) -> str:
+    message = f"password-reset:{username.strip().lower()}:{otp}".encode("utf-8")
+    return hmac.new(SECRET_KEY.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 
 def create_access_token(
@@ -314,10 +407,13 @@ def create_refresh_token(
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 
-def create_password_reset_token(username: str) -> tuple[str, str, datetime]:
+def create_password_reset_token(
+    username: str,
+    expires_minutes: int = RESET_TOKEN_EXPIRE_MINUTES,
+) -> tuple[str, str, datetime]:
     """Creates a signed short-lived password reset token with unique jti."""
     now = datetime.now(timezone.utc)
-    expire = now + timedelta(minutes=RESET_TOKEN_EXPIRE_MINUTES)
+    expire = now + timedelta(minutes=expires_minutes)
     jti = uuid.uuid4().hex
     token = jwt.encode(
         {
@@ -412,6 +508,7 @@ def get_current_user(
             detail="User account is deactivated",
         )
 
+    _enforce_officer_registration_status(db, user)
     return user
 
 
@@ -570,6 +667,8 @@ async def login(
             detail="User account is deactivated",
         )
 
+    _enforce_officer_registration_status(db, user)
+
     if sec_state.failed_attempts or sec_state.locked_until is not None:
         sec_state.failed_attempts = 0
         sec_state.locked_until = None
@@ -602,12 +701,19 @@ async def login(
     )
 
 
-@router.post("/register", response_model=TokenPair, status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> TokenPair:
+@router.post(
+    "/register",
+    response_model=Union[TokenPair, OfficerRegistrationPending],
+    status_code=status.HTTP_201_CREATED,
+)
+def register(
+    payload: RegisterRequest,
+    db: Session = Depends(get_db),
+) -> Union[TokenPair, OfficerRegistrationPending]:
     """
     POST /api/auth/register
-    Self-service sign-up for farmers and officers (admins cannot self-register).
-    Creates the linked farmer/officer profile and returns a token pair (auto sign-in).
+    Farmers are signed in immediately; new officers must wait for admin approval
+    and verify a code sent to their contact email.
     """
     from govisense.db.lookups import ensure_farmer_profile, ensure_officer
 
@@ -626,15 +732,21 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> TokenPa
     if db.query(User).filter(func.lower(User.username) == username.lower()).first():
         raise HTTPException(status_code=409, detail="That username is already registered")
 
-    officer_verified = False
+    officer_email: Optional[str] = None
     if role == "officer":
-        required = os.getenv("OFFICER_SIGNUP_CODE")
-        if required:
-            if not hmac.compare_digest(payload.officer_code or "", required):
-                raise HTTPException(status_code=403, detail="Invalid officer registration code")
-            officer_verified = True
-        elif payload.officer_code and payload.officer_code.strip():
-            officer_verified = True
+        officer_email = (payload.email or "").strip().lower() or username.lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", officer_email):
+            raise HTTPException(status_code=422, detail="Officers must use a valid email address as their username")
+        existing_email = (
+            db.query(UserSecurityStateModel)
+            .filter(
+                UserSecurityStateModel.officer_approval_required.is_(True),
+                func.lower(UserSecurityStateModel.officer_email) == officer_email,
+            )
+            .first()
+        )
+        if existing_email:
+            raise HTTPException(status_code=409, detail="That contact email is already used for an officer registration")
 
     suffix = uuid.uuid4().hex[:8].upper()
     now = datetime.now(timezone.utc)
@@ -657,7 +769,11 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> TokenPa
         sec.terms_accepted_at = now
         sec.privacy_accepted = bool(payload.privacy_accepted)
         sec.privacy_accepted_at = now
-        sec.officer_verified = officer_verified
+        if role == "officer":
+            sec.officer_approval_required = True
+            sec.officer_approved = False
+            sec.officer_verified = False
+            sec.officer_email = officer_email
         sec.updated_at = now
         db.commit()
         db.refresh(user)
@@ -666,6 +782,14 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> TokenPa
     except Exception:
         db.rollback()
         raise HTTPException(status_code=400, detail="Could not create account. Check the district and details.")
+
+    if role == "officer":
+        return OfficerRegistrationPending(
+            status="pending_admin_approval",
+            message="Your registration is submitted. You can sign in after an administrator approves it and you verify the email code.",
+            username=user.username,
+            email=officer_email or "",
+        )
 
     claims = {
         "sub": user.username, "role": user.role, "user_id": user.user_id, "id": user.id or 1,
@@ -679,6 +803,137 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> TokenPa
         expires_in=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         user=_build_user_profile(db, user),
     )
+
+
+@router.post("/officer-registration/verify")
+def verify_officer_registration(
+    payload: OfficerCodeVerificationRequest,
+    db: Session = Depends(get_db),
+) -> Dict[str, str]:
+    identifier = payload.email.strip().lower()
+    state = (
+        db.query(UserSecurityStateModel)
+        .filter(
+            UserSecurityStateModel.officer_approval_required.is_(True),
+            or_(
+                func.lower(UserSecurityStateModel.officer_email) == identifier,
+                UserSecurityStateModel.username == identifier,
+            ),
+        )
+        .first()
+    )
+    if state is None or not state.officer_approved or state.officer_verified:
+        raise HTTPException(status_code=400, detail="The registration code is invalid or unavailable.")
+
+    now = datetime.now(timezone.utc)
+    expires_at = _as_utc(state.officer_registration_code_expires_at)
+    if (
+        not state.officer_registration_code_hash
+        or expires_at is None
+        or expires_at <= now
+        or state.officer_registration_code_attempts >= AUTH_LOCKOUT_THRESHOLD
+    ):
+        raise HTTPException(status_code=400, detail="The registration code is expired or unavailable. Ask an administrator to resend it.")
+
+    email = (state.officer_email or "").strip().lower()
+    expected_hash = _officer_registration_code_hash(email, payload.code)
+    if not hmac.compare_digest(state.officer_registration_code_hash, expected_hash):
+        state.officer_registration_code_attempts += 1
+        state.updated_at = now
+        db.commit()
+        raise HTTPException(status_code=400, detail="The registration code is invalid.")
+
+    state.officer_verified = True
+    state.officer_registration_code_hash = None
+    state.officer_registration_code_expires_at = None
+    state.officer_registration_code_attempts = 0
+    state.updated_at = now
+    db.commit()
+    return {"status": "verified"}
+
+
+@router.get("/admin/officers/pending", response_model=List[PendingOfficerReview])
+def list_pending_officer_registrations(
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> List[PendingOfficerReview]:
+    rows = (
+        db.query(User, UserSecurityStateModel)
+        .join(
+            UserSecurityStateModel,
+            func.lower(UserSecurityStateModel.username) == func.lower(User.username),
+        )
+        .filter(
+            func.lower(User.role_code) == "officer",
+            User.is_active.is_(True),
+            UserSecurityStateModel.officer_approval_required.is_(True),
+            UserSecurityStateModel.officer_verified.is_(False),
+        )
+        .order_by(UserSecurityStateModel.officer_approved.asc(), User.id.asc())
+        .all()
+    )
+    return [
+        PendingOfficerReview(
+            username=user.username,
+            full_name=user.full_name,
+            email=state.officer_email or "",
+            district=user.district,
+            approved=bool(state.officer_approved),
+            code_expires_at=state.officer_registration_code_expires_at,
+        )
+        for user, state in rows
+    ]
+
+
+@router.post("/admin/officers/{username}/approve")
+def approve_officer_registration(
+    username: str,
+    _admin: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> Dict[str, str]:
+    user = (
+        db.query(User)
+        .filter(
+            func.lower(User.username) == username.strip().lower(),
+            func.lower(User.role_code) == "officer",
+            User.is_active.is_(True),
+        )
+        .first()
+    )
+    if user is None:
+        raise HTTPException(status_code=404, detail="Officer registration not found.")
+
+    state = _get_or_create_security_state(db, user.username)
+    if not state.officer_approval_required or state.officer_verified:
+        raise HTTPException(status_code=409, detail="This account does not require officer approval or is already verified.")
+    if not state.officer_email:
+        raise HTTPException(status_code=409, detail="This registration has no contact email.")
+
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    now = datetime.now(timezone.utc)
+    state.officer_approved = True
+    state.officer_registration_code_hash = _officer_registration_code_hash(state.officer_email, code)
+    state.officer_registration_code_expires_at = now + timedelta(
+        minutes=OFFICER_REGISTRATION_CODE_EXPIRE_MINUTES
+    )
+    state.officer_registration_code_attempts = 0
+    state.updated_at = now
+    db.commit()
+
+    try:
+        send_officer_registration_code(
+            state.officer_email,
+            code,
+            OFFICER_REGISTRATION_CODE_EXPIRE_MINUTES,
+        )
+    except EmailDeliveryError as exc:
+        _logger.exception("Could not send officer registration code")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Officer approved, but the email could not be sent. Check SMTP configuration and retry.",
+        ) from exc
+
+    return {"status": "code_sent"}
 
 
 @router.post("/refresh", response_model=TokenPair)
@@ -750,6 +1005,8 @@ async def refresh_token(
             detail="User account is deactivated",
         )
 
+    _enforce_officer_registration_status(db, user)
+
     # Rotate refresh token: revoke the spent refresh token
     exp_ts = decoded.get("exp")
     exp_dt = datetime.fromtimestamp(exp_ts, tz=timezone.utc) if isinstance(exp_ts, (int, float)) else None
@@ -817,29 +1074,117 @@ def forgot_password(
 ) -> Dict[str, Any]:
     """
     POST /api/auth/forgot-password
-    Issues a time-limited password reset token stored in user_security_state.
+    Sends a short-lived reset code to the account's registered email address.
     """
-    username = payload.username.strip()
-    user = db.query(User).filter(func.lower(User.username) == username.strip().lower()).first()
-    expires_in = RESET_TOKEN_EXPIRE_MINUTES * 60
-    reset_token: Optional[str] = None
+    email = payload.email.strip().lower()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise HTTPException(status_code=422, detail="Enter a valid registered email address.")
+    if not is_email_delivery_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Password recovery email is temporarily unavailable.",
+        )
+
+    user = _find_user_by_registered_email(db, email)
     if user and user.is_active:
-        reset_token, jti, expires_at = create_password_reset_token(user.username)
         sec = _get_or_create_security_state(db, user.username)
-        sec.reset_token_jti = jti
-        sec.reset_expires_at = expires_at
-        sec.updated_at = datetime.now(timezone.utc)
+        otp = f"{secrets.randbelow(1_000_000):06d}"
+        now = datetime.now(timezone.utc)
+        sec.password_reset_otp_hash = _password_reset_otp_hash(user.username, otp)
+        sec.password_reset_otp_expires_at = now + timedelta(
+            minutes=PASSWORD_RESET_OTP_EXPIRE_MINUTES
+        )
+        sec.password_reset_otp_attempts = 0
+        sec.reset_token_jti = None
+        sec.reset_expires_at = None
+        sec.updated_at = now
         db.commit()
 
-    response: Dict[str, Any] = {
+        try:
+            send_password_reset_code(
+                email,
+                otp,
+                PASSWORD_RESET_OTP_EXPIRE_MINUTES,
+            )
+        except EmailDeliveryError as exc:
+            _clear_password_reset_otp(sec)
+            sec.updated_at = datetime.now(timezone.utc)
+            db.commit()
+            _logger.exception("Password reset email delivery failed.")
+            raise HTTPException(
+                status_code=503,
+                detail="Password recovery email is temporarily unavailable. Please try again later.",
+            ) from exc
+
+    return {
         "status": "RESET_REQUESTED",
-        "channel": payload.channel,
-        "expires_in_seconds": expires_in,
-        "message": "If an active account exists, a time-limited password reset token has been generated.",
+        "expires_in_seconds": PASSWORD_RESET_OTP_EXPIRE_MINUTES * 60,
+        "message": "If an active account with that registered email exists, a reset code will be sent.",
     }
-    if _ENV != "production" and reset_token is not None:
-        response["reset_token"] = reset_token
-    return response
+
+
+@router.post("/verify-password-reset-otp")
+def verify_password_reset_otp(
+    payload: VerifyPasswordResetOTPRequest,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    email = payload.email.strip().lower()
+    otp = payload.otp.strip()
+    if not re.fullmatch(r"\d{6}", otp):
+        raise HTTPException(status_code=422, detail="Enter the 6-digit reset code.")
+
+    user = _find_user_by_registered_email(db, email)
+    if user is None or not user.is_active:
+        raise HTTPException(status_code=400, detail="The reset code is invalid or expired.")
+
+    sec = (
+        db.query(UserSecurityStateModel)
+        .filter(func.lower(UserSecurityStateModel.username) == user.username.strip().lower())
+        .with_for_update()
+        .first()
+    )
+    if sec is None or not sec.password_reset_otp_hash:
+        raise HTTPException(status_code=400, detail="The reset code is invalid or expired.")
+
+    now = datetime.now(timezone.utc)
+    expires_at = _as_utc(sec.password_reset_otp_expires_at)
+    if expires_at is None or expires_at <= now:
+        _clear_password_reset_otp(sec)
+        sec.updated_at = now
+        db.commit()
+        raise HTTPException(status_code=400, detail="The reset code is invalid or expired.")
+    if sec.password_reset_otp_attempts >= PASSWORD_RESET_MAX_ATTEMPTS:
+        _clear_password_reset_otp(sec)
+        sec.updated_at = now
+        db.commit()
+        raise HTTPException(status_code=429, detail="Too many incorrect codes. Request a new reset code.")
+
+    expected_hash = _password_reset_otp_hash(user.username, otp)
+    if not hmac.compare_digest(sec.password_reset_otp_hash, expected_hash):
+        sec.password_reset_otp_attempts += 1
+        if sec.password_reset_otp_attempts >= PASSWORD_RESET_MAX_ATTEMPTS:
+            _clear_password_reset_otp(sec)
+            sec.updated_at = now
+            db.commit()
+            raise HTTPException(status_code=429, detail="Too many incorrect codes. Request a new reset code.")
+        sec.updated_at = now
+        db.commit()
+        raise HTTPException(status_code=400, detail="The reset code is invalid or expired.")
+
+    reset_token, jti, grant_expires_at = create_password_reset_token(
+        user.username,
+        expires_minutes=PASSWORD_RESET_GRANT_EXPIRE_MINUTES,
+    )
+    _clear_password_reset_otp(sec)
+    sec.reset_token_jti = jti
+    sec.reset_expires_at = grant_expires_at
+    sec.updated_at = now
+    db.commit()
+    return {
+        "status": "OTP_VERIFIED",
+        "reset_token": reset_token,
+        "expires_in_seconds": PASSWORD_RESET_GRANT_EXPIRE_MINUTES * 60,
+    }
 
 
 @router.post("/reset-password")
@@ -851,6 +1196,9 @@ def reset_password(
     POST /api/auth/reset-password
     Verifies a short-lived single-use reset token and updates password_hash.
     """
+    if payload.new_password != payload.confirm_password:
+        raise HTTPException(status_code=422, detail="Passwords do not match.")
+
     try:
         decoded = jwt.decode(payload.token, SECRET_KEY, algorithms=[ALGORITHM])
     except ExpiredSignatureError:
@@ -882,6 +1230,7 @@ def reset_password(
     user.updated_at = now
     sec.reset_token_jti = None
     sec.reset_expires_at = None
+    _clear_password_reset_otp(sec)
     sec.failed_attempts = 0
     sec.locked_until = None
     sec.updated_at = now
@@ -913,6 +1262,7 @@ def change_password(
     sec = _get_or_create_security_state(db, current_user.username)
     sec.reset_token_jti = None
     sec.reset_expires_at = None
+    _clear_password_reset_otp(sec)
     sec.failed_attempts = 0
     sec.locked_until = None
     sec.updated_at = now
@@ -1095,6 +1445,7 @@ def deactivate_account(
                 fp.consent_given = False
     sec.reset_token_jti = None
     sec.reset_expires_at = None
+    _clear_password_reset_otp(sec)
     sec.verification_code_hash = None
     sec.verification_expires_at = None
     sec.updated_at = now

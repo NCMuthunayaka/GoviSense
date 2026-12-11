@@ -156,6 +156,59 @@ void main() {
     },
   );
 
+  testWidgets('password recovery does not prefill a username as an email', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(localizedHarness(const AuthPage()));
+    await tester.enterText(find.byType(TextFormField).first, 'farmer123');
+    await tester.ensureVisible(find.text('Forgot password?'));
+    await tester.tap(find.text('Forgot password?'));
+    await tester.pumpAndSettle();
+
+    final recoveryEmail = tester
+        .widget<TextField>(
+          find
+              .descendant(
+                of: find.byType(AlertDialog),
+                matching: find.byType(TextField),
+              )
+              .first,
+        )
+        .controller!
+        .text;
+    expect(recoveryEmail, isEmpty);
+  });
+
+  testWidgets('password recovery keeps an email-shaped login identifier', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(localizedHarness(const AuthPage()));
+    await tester.enterText(
+      find.byType(TextFormField).first,
+      'farmer@example.test',
+    );
+    await tester.ensureVisible(find.text('Forgot password?'));
+    await tester.tap(find.text('Forgot password?'));
+    await tester.pumpAndSettle();
+
+    final recoveryEmail = tester
+        .widget<TextField>(
+          find
+              .descendant(
+                of: find.byType(AlertDialog),
+                matching: find.byType(TextField),
+              )
+              .first,
+        )
+        .controller!
+        .text;
+    expect(recoveryEmail, 'farmer@example.test');
+  });
+
   testWidgets('sign-up requires matching password confirmation', (
     tester,
   ) async {

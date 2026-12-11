@@ -56,7 +56,7 @@ export const OFFICER_NAV_ITEMS = [
   "Model evaluation",
 ] as const
 
-export type OfficerPage = typeof OFFICER_NAV_ITEMS[number] | "Settings" | "Login"
+export type OfficerPage = typeof OFFICER_NAV_ITEMS[number] | "Settings" | "Login" | "Officer approvals"
 
 export const MONTHS = [
   "Jan", "Feb", "Mar", "Apr", "May", "Jun",

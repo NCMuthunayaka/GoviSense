@@ -14,9 +14,11 @@ Verifies:
 """
 
 import pytest
+import uuid
 from datetime import timedelta
 from fastapi.testclient import TestClient
 from jose import jwt
+from unittest.mock import patch
 
 from govisense.api.main import app
 from govisense.api.auth import (
@@ -182,6 +184,104 @@ def test_login_success_officer():
     assert "refresh_token" in data
     assert data["user"]["username"] == "test_officer"
     assert data["user"]["role"] == "officer"
+
+
+def test_officer_registration_requires_admin_approval_and_email_code():
+    suffix = uuid.uuid4().hex[:8]
+    username = f"officer_{suffix}@example.test"
+    email = username
+    admin_username = f"test_admin_{suffix}"
+    admin_password = "AdminSecret123!"
+
+    with get_db_session() as db:
+        db.add(
+            User(
+                username=admin_username,
+                password_hash=get_password_hash(admin_password),
+                role="admin",
+                full_name="Test Administrator",
+                is_active=True,
+            )
+        )
+
+    registration = client.post(
+        "/api/auth/register",
+        json={
+            "username": username,
+            "password": "OfficerSecret123!",
+            "full_name": "Pending Test Officer",
+            "role": "officer",
+            "district": "Anuradhapura",
+        },
+    )
+    assert registration.status_code == 201
+    assert registration.json()["status"] == "pending_admin_approval"
+    assert "access_token" not in registration.json()
+
+    pending_login = client.post(
+        "/api/auth/login",
+        json={"username": username, "password": "OfficerSecret123!"},
+    )
+    assert pending_login.status_code == 403
+
+    admin_login = client.post(
+        "/api/auth/login",
+        json={"username": admin_username, "password": admin_password},
+    )
+    assert admin_login.status_code == 200
+    admin_headers = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
+
+    pending_list = client.get("/api/auth/admin/officers/pending", headers=admin_headers)
+    assert pending_list.status_code == 200
+    assert any(item["username"] == username for item in pending_list.json())
+
+    with patch("govisense.api.auth.send_officer_registration_code") as send_code:
+        approval = client.post(
+            f"/api/auth/admin/officers/{username}/approve",
+            headers=admin_headers,
+        )
+    assert approval.status_code == 200
+    assert send_code.call_args.args[0] == email
+    code = send_code.call_args.args[1]
+    assert len(code) == 6 and code.isdigit()
+
+    verified = client.post(
+        "/api/auth/officer-registration/verify",
+        json={"email": email, "code": code},
+    )
+    assert verified.status_code == 200
+    assert verified.json()["status"] == "verified"
+
+    officer_login = client.post(
+        "/api/auth/login",
+        json={"username": username, "password": "OfficerSecret123!"},
+    )
+    assert officer_login.status_code == 200
+    assert officer_login.json()["user"]["role"] == "officer"
+
+    reused_code = client.post(
+        "/api/auth/officer-registration/verify",
+        json={"email": email, "code": code},
+    )
+    assert reused_code.status_code == 400
+
+
+def test_farmer_registration_does_not_require_email_verification():
+    username = f"farmer_{uuid.uuid4().hex[:8]}"
+    registration = client.post(
+        "/api/auth/register",
+        json={
+            "username": username,
+            "password": "FarmerSecret123!",
+            "full_name": "Test Farmer",
+            "role": "farmer",
+            "district": "Anuradhapura",
+        },
+    )
+
+    assert registration.status_code == 201
+    assert "access_token" in registration.json()
+    assert registration.json()["user"]["role"] == "farmer"
 
 
 def test_login_invalid_password():

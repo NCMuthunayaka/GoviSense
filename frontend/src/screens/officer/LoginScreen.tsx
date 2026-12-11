@@ -20,7 +20,13 @@ import {
   X,
 } from "lucide-react"
 import { Button } from "../../components/common"
-import { loginUser, registerUser, type AuthUser } from "../../api"
+import {
+  loginUser,
+  registerUser,
+  verifyOfficerRegistration,
+  type AuthUser,
+} from "../../api"
+import { PasswordRecoveryDialog } from "./PasswordRecoveryDialog"
 
 export interface LoginScreenProps {
   onLogin: (role: "Officer" | "Admin" | "Farmer", user?: AuthUser) => void
@@ -35,6 +41,9 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
   const [showPassword, setShowPassword] = useState(false)
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
+  const [verificationCode, setVerificationCode] = useState("")
+  const [awaitingOfficerVerification, setAwaitingOfficerVerification] = useState(false)
+  const [showPasswordRecovery, setShowPasswordRecovery] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [toastNotification, setToastNotification] = useState<{ title: string; message: string } | null>(null)
@@ -64,6 +73,34 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
     setToastNotification(null)
     setHasPasswordError(false)
 
+    if (awaitingOfficerVerification) {
+      if (!/^\d{6}$/.test(verificationCode.trim())) {
+        setErrorMessage("Enter the 6-digit code sent to the email used as your username.")
+        return
+      }
+      setIsLoading(true)
+      try {
+        await verifyOfficerRegistration(email, verificationCode)
+        if (!email.trim() || !password) {
+          setAwaitingOfficerVerification(false)
+          setMode("signin")
+          setPassword("")
+          setErrorMessage("Email verified. You can now sign in with your username and password.")
+          return
+        }
+        const res = await loginUser(email, password, "Officer")
+        if (!res.success || !res.user) throw new Error(res.error || "Verification succeeded, but sign-in failed.")
+        onLogin(res.user.role, res.user)
+      } catch (err) {
+        const errorText = err instanceof Error ? err.message : "Could not verify the officer code."
+        setErrorMessage(errorText)
+        setToastNotification({ title: "Verification Failed", message: errorText })
+      } finally {
+        setIsLoading(false)
+      }
+      return
+    }
+
     if (!email.trim() || !password.trim() || (mode === "signup" && (!fullName.trim() || !confirmPassword.trim()))) {
       const msg = mode === "signup" ? "Complete all required registration fields." : "Please enter your username and password."
       setErrorMessage(msg)
@@ -90,12 +127,24 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
       setToastNotification({ title: "Password Too Short", message: msg })
       return
     }
+    if (mode === "signup" && role === "Officer" && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim())) {
+      const msg = "Officers must use an email address as their username."
+      setErrorMessage(msg)
+      setToastNotification({ title: "Email Username Required", message: msg })
+      return
+    }
 
     setIsLoading(true)
     try {
       const res = mode === "signup"
         ? await registerUser({ full_name: fullName, role: "officer", district, username: email, password })
         : await loginUser(email, password, role)
+      if (res.pending) {
+        setAwaitingOfficerVerification(true)
+        setVerificationCode("")
+        setErrorMessage(res.message || "Registration submitted. Wait for administrator approval and an email code.")
+        return
+      }
       if (res.success && res.user) {
         setHasPasswordError(false)
         setToastNotification(null)
@@ -182,7 +231,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
         <h2>{mode === "signin" ? "Welcome back" : "Create your account"}</h2>
         <p>{mode === "signin" ? "Sign in to your GoviSense workspace." : "Register for your role-based GoviSense workspace."}</p>
 
-        {role !== "Admin" ? (
+        {awaitingOfficerVerification ? null : role !== "Admin" ? (
           <div className="auth-mode-toggle" role="tablist" aria-label="Authentication mode">
             <button type="button" className={mode === "signin" ? "active" : ""} onClick={() => { setMode("signin"); setErrorMessage(null) }}>Sign In</button>
             <button type="button" className={mode === "signup" ? "active" : ""} onClick={() => { setMode("signup"); setErrorMessage(null) }}>Sign Up / Register</button>
@@ -194,7 +243,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
           </div>
         )}
 
-        <div className="role-picker">
+        {!awaitingOfficerVerification && <div className="role-picker">
           {[
             ["Officer", "Agricultural Officer", "Planning & Policy", BarChart3],
             ["Admin", "Administrator", "Data Catalogue & Security", ShieldCheck],
@@ -211,7 +260,7 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
               {role === value && <Check size={15} />}
             </button>
           ))}
-        </div>
+        </div>}
 
         {errorMessage && (
           <div className="auth-notification" role="alert" aria-live="assertive">
@@ -235,6 +284,45 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
         )}
 
         <form onSubmit={handleSubmit} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+          {awaitingOfficerVerification ? (
+            <>
+              <p role="status">Your officer account must be approved before the one-time code is sent to the email used as your username.</p>
+              <label className="login-field">
+                <span>6-digit email verification code</span>
+                <div className="auth-input-shell">
+                  <ShieldCheck size={16} aria-hidden="true" />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    required
+                    value={verificationCode}
+                    onChange={(event) => setVerificationCode(event.target.value)}
+                    autoComplete="one-time-code"
+                  />
+                </div>
+              </label>
+              <Button type="submit" icon={CheckCircle2} disabled={isLoading}>
+                {isLoading ? "Verifying..." : "Verify and sign in"}
+              </Button>
+              <button
+                type="button"
+                className="auth-inline-toggle"
+                disabled={isLoading}
+                onClick={() => {
+                  setAwaitingOfficerVerification(false)
+                  setMode("signin")
+                  setPassword("")
+                  setVerificationCode("")
+                  setErrorMessage("Your registration remains pending. Sign in after administrator approval and email verification.")
+                }}
+              >
+                Return to sign in
+              </button>
+            </>
+          ) : (
+          <>
           {mode === "signup" && (
             <label className="login-field">
               <span>Full name</span>
@@ -273,11 +361,11 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
             </label>
           )}
           <label className="login-field">
-            <span>Email / username</span>
+            <span>Username / email</span>
             <div className="auth-input-shell">
               <Mail size={16} aria-hidden="true" />
               <input
-                type="email"
+                type="text"
                 required
                 value={email}
                 onChange={(e) => {
@@ -285,8 +373,8 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
                   if (errorMessage) setErrorMessage(null)
                   if (hasPasswordError) setHasPasswordError(false)
                 }}
-                placeholder="name@agriculture.gov.lk"
-                autoComplete="email"
+                placeholder={role === "Officer" ? "name@agriculture.gov.lk" : "Username or email"}
+                autoComplete="username"
               />
             </div>
           </label>
@@ -326,11 +414,42 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
           >
             {isLoading ? (mode === "signin" ? "Signing in..." : "Creating account...") : (mode === "signin" ? `Sign in as ${role}` : `Create ${role} account`)}
           </Button>
+          </>
+          )}
         </form>
 
-        {role !== "Admin" && (
+        {!awaitingOfficerVerification && mode === "signin" && (
+          <button
+            type="button"
+            className="auth-inline-toggle"
+            onClick={() => {
+              setErrorMessage(null)
+              setShowPasswordRecovery(true)
+            }}
+          >
+            Forgot password?
+          </button>
+        )}
+        {!awaitingOfficerVerification && role !== "Admin" && (
           <button type="button" className="auth-inline-toggle" onClick={() => { setMode(mode === "signin" ? "signup" : "signin"); setErrorMessage(null) }}>
             {mode === "signin" ? "New to GoviSense? Create an account" : "Already have an account? Sign in"}
+          </button>
+        )}
+        {!awaitingOfficerVerification && mode === "signin" && role === "Officer" && (
+          <button
+            type="button"
+            className="auth-inline-toggle"
+            onClick={() => {
+              if (!email.trim()) {
+                setErrorMessage("Enter your officer username/email first.")
+                return
+              }
+              setAwaitingOfficerVerification(true)
+              setVerificationCode("")
+              setErrorMessage(null)
+            }}
+          >
+            Have an approved officer account? Verify your email code
           </button>
         )}
         <div className="auth-security-note">
@@ -340,6 +459,12 @@ export function LoginScreen({ onLogin }: LoginScreenProps) {
           </small>
         </div>
       </div>
+      {showPasswordRecovery && (
+        <PasswordRecoveryDialog
+          initialEmail={email}
+          onClose={() => setShowPasswordRecovery(false)}
+        />
+      )}
     </div>
   )
 }

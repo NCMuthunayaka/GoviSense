@@ -160,8 +160,17 @@ Start the API locally:
 uvicorn --app-dir src govisense.api.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
+The backend loads `DATABASE_URL` from the repository-root `.env` for this
+direct local run. Use a local PostgreSQL URL here. For Railway, configure
+`DATABASE_URL` as a Railway service variable pointing to Neon; do not deploy or
+commit the local `.env`. Docker Compose uses its own `db` service URL.
+
 The interactive API documentation is available at
 `http://localhost:8000/docs` while the server is running.
+
+Tests create and drop temporary `govisense_test_*` databases. Set
+`TEST_DATABASE_URL` to local PostgreSQL before running them. The test fixture
+rejects remote database hosts, including Neon, to protect live data.
 
 ### Web dashboard
 
@@ -172,6 +181,31 @@ npm --prefix frontend run dev
 
 The Vite development server proxies API requests to the local backend. The
 dashboard supports officer, administrator, and farmer views.
+
+New officer registrations remain pending until an administrator approves them.
+After approval, the API emails a one-time verification code to the contact
+email used as the officer's username at registration; the officer must verify
+that code before signing in. Farmers sign up with one username/email field and
+do not need email verification. Password-reset codes are emailed and expire
+after five minutes. A reset email is sent to the registered email address,
+and each reset code can only be used once. Officer registration codes are also
+emailed to the officer's registered contact address.
+
+Officer email verification uses the same email entered as the account username;
+no separate contact-email field or database migration is needed. The existing
+`user_security_state.officer_email` column stores it for approval and code
+verification.
+
+Configure `RESEND_API_KEY` and `EMAIL_FROM` in local `.env` and as Railway
+service variables to send account emails through Resend. The sender domain
+must be verified in Resend. When `RESEND_API_KEY` is set, the backend uses
+Resend and reports delivery errors instead of silently falling back to SMTP.
+If Resend is not configured, the backend supports SMTP using `SMTP_HOST`,
+`SMTP_PORT`, `SMTP_FROM`, and optional `SMTP_USERNAME` / `SMTP_PASSWORD`.
+For Amazon SES SMTP, use `email-smtp.<region>.amazonaws.com` and SES-generated
+SMTP credentials (not AWS access keys). SES sandbox accounts can only send to
+verified recipients; request production access for general delivery. For an
+SSL-only SMTP provider, set `SMTP_USE_SSL=true` and `SMTP_USE_TLS=false`.
 
 ### Docker Compose
 

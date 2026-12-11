@@ -24,11 +24,18 @@ def isolate_test_database():
     Configures all tests to run strictly against an isolated PostgreSQL database
     initialized from data/database/db.sql (no SQLite fallback).
     """
-    base_url = _normalize_db_url(os.getenv("TEST_DATABASE_URL") or settings.database_url)
+    test_database_url = os.getenv("TEST_DATABASE_URL")
+    base_url = _normalize_db_url(test_database_url or settings.database_url)
     if "postgresql" not in base_url:
-        raise RuntimeError(f"Tests require PostgreSQL DATABASE_URL (got '{base_url}').")
+        raise RuntimeError("Tests require a PostgreSQL TEST_DATABASE_URL.")
 
     parsed = urllib.parse.urlsplit(base_url)
+    if parsed.hostname not in {"localhost", "127.0.0.1", "::1", "db"}:
+        raise RuntimeError(
+            "Tests may only create temporary databases on local PostgreSQL. "
+            "Set TEST_DATABASE_URL to a local PostgreSQL server."
+        )
+
     admin_db = parsed.path.lstrip("/") or "postgres"
     test_db_name = f"govisense_test_{uuid.uuid4().hex[:8]}"
 
