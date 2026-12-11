@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from govisense.api.deps import get_db, require_officer
+from govisense.api.schemas import SimulationRequest
 from govisense.config import settings
 from govisense.db.lookups import (
     ensure_crop_exists,
@@ -42,16 +43,6 @@ router = APIRouter(prefix="", tags=["Officer Operations"])
 decision_store = DecisionHistoryStore()
 
 
-class SimulationRequest(BaseModel):
-    crop: str
-    custom_planted_extent_ha: Optional[float] = None
-    custom_yield_mt_ha: Optional[float] = None
-    custom_import_volume_mt: Optional[float] = None
-    custom_loss_pct: Optional[float] = None
-    custom_glut_ratio_threshold: Optional[float] = None
-    custom_shortage_ratio_threshold: Optional[float] = None
-
-
 class DecisionPayload(BaseModel):
     crop_id: str
     season: str
@@ -72,7 +63,6 @@ def simulate_scenario(req: SimulationRequest):
     Computes SPI ratio live using primary formula S / D with configurable bands.
     """
     from govisense.models.a3_supply_pressure import SupplyPressureEngine
-    from govisense.models.demand_estimator import DemandEstimator
 
     crop = req.crop
     if crop not in settings.crops:
@@ -87,13 +77,18 @@ def simulate_scenario(req: SimulationRequest):
     loss_val = req.custom_loss_pct if req.custom_loss_pct is not None else 0.15
     import_vol = req.custom_import_volume_mt if req.custom_import_volume_mt is not None else 0.0
 
-    sim_supply = area_ha * yield_mt * (1.0 - loss_val)
+    month = req.month if req.month is not None else datetime.now(
+        timezone(timedelta(hours=5, minutes=30))
+    ).month
+    # The SPI engine owns loss adjustment: pass gross harvest, not net supply.
+    gross_supply = area_ha * yield_mt
+    sim_supply = gross_supply * (1.0 - loss_val)
 
     spi_engine = SupplyPressureEngine()
     spi_res = spi_engine.compute_spi(
         crop=crop,
-        forecast_supply_mt=sim_supply,
-        month=8,
+        forecast_supply_mt=gross_supply,
+        month=month,
         import_volume_mt=import_vol,
         loss_pct=loss_val,
         glut_ratio_threshold=req.custom_glut_ratio_threshold,
@@ -103,7 +98,9 @@ def simulate_scenario(req: SimulationRequest):
     scenarios_data = {
         k: {
             "scenario": v.scenario,
-            "supply_mt": v.supply_mt,
+            # Display available supply on the same basis as demand and gap.
+            "supply_mt": round(v.demand_mt + v.gap_mt, 1),
+            "gross_harvest_mt": v.supply_mt,
             "demand_mt": v.demand_mt,
             "gap_mt": v.gap_mt,
             "spi_ratio": v.spi_ratio,
@@ -119,7 +116,11 @@ def simulate_scenario(req: SimulationRequest):
 
     return {
         "crop": crop,
+        "month": month,
+        "gross_harvest_mt": round(gross_supply, 1),
         "simulated_supply_mt": round(sim_supply, 1),
+        "effective_supply_mt": scenarios_data["mid"]["supply_mt"],
+        "projected_demand_mt": spi_res.projected_demand_mt,
         "simulated_spi": spi_res.spi_score,
         "simulated_spi_ratio": spi_res.spi_ratio,
         "primary_spi_ratio": spi_res.spi_ratio,
@@ -130,6 +131,7 @@ def simulate_scenario(req: SimulationRequest):
         "yield_mt_ha": yield_mt,
         "loss_pct": loss_val,
         "import_volume_mt": import_vol,
+        "action_summary": spi_res.action_summary,
         "scenarios": scenarios_data,
         "run_id": f"RUN-{g_commit[:7]}",
         "data_version": d_ver,

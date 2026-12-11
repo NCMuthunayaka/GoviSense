@@ -511,10 +511,13 @@ class DecisionRecordResponse(ProvenanceMeta):
 
 class SimulationRequest(BaseModel):
     crop: str = Field(..., description="Crop identifier: 'big_onion' or 'chilli'")
-    custom_planted_extent_ha: Optional[float] = Field(None, description="Custom planted extent in ha")
-    custom_yield_mt_ha: Optional[float] = Field(None, description="Custom yield in MT/ha")
-    custom_import_volume_mt: Optional[float] = Field(None, description="Custom import volume in MT")
-    custom_loss_pct: Optional[float] = Field(None, description="Custom post-harvest loss fraction (e.g. 0.15)")
+    month: Optional[int] = Field(None, ge=1, le=12, strict=True, description="Demand month; defaults to the current Sri Lanka calendar month")
+    custom_planted_extent_ha: Optional[float] = Field(None, ge=0, allow_inf_nan=False, description="Custom planted extent in ha")
+    custom_yield_mt_ha: Optional[float] = Field(None, ge=0, allow_inf_nan=False, description="Gross harvest yield in MT/ha, before loss")
+    custom_import_volume_mt: Optional[float] = Field(None, ge=0, allow_inf_nan=False, description="Custom import volume in MT")
+    custom_loss_pct: Optional[float] = Field(None, ge=0, le=1, allow_inf_nan=False, description="Custom post-harvest loss fraction (e.g. 0.15)")
+    custom_glut_ratio_threshold: Optional[float] = None
+    custom_shortage_ratio_threshold: Optional[float] = None
 
 
 class SimulationScenarioItem(BaseModel):

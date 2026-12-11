@@ -122,6 +122,7 @@ from govisense.api.routes.data import (
 from govisense.api.routes.officer import (
     router as officer_router,
     simulate_scenario,
+    SimulationRequest,
     list_pipeline_runs,
     get_pipeline_run_detail,
     save_decision_action,
@@ -770,99 +771,8 @@ def get_latest_forecasts(crop: Optional[str] = None):
     }
 
 
-class SimulationRequest(BaseModel):
-    crop: str
-    custom_planted_extent_ha: Optional[float] = None
-    custom_yield_mt_ha: Optional[float] = None
-    custom_import_volume_mt: Optional[float] = None
-    custom_loss_pct: Optional[float] = None
-    custom_glut_ratio_threshold: Optional[float] = None
-    custom_shortage_ratio_threshold: Optional[float] = None
-
-
-# Handled via officer_router (@router.post("/api/simulate"))
-# @app.post("/api/simulate")
-def simulate_scenario(req: SimulationRequest):
-    """Allows authorities to simulate custom acreage, yield, loss, and import scenarios."""
-    crop = req.crop
-    if crop not in settings.crops:
-        return {"error": f"Invalid crop: {crop}"}
-
-    latest_row = cached_df[cached_df["crop"] == crop].sort_values("date").iloc[-1].copy()
-
-    # Apply what-if area slider
-    if req.custom_planted_extent_ha is not None:
-        latest_row["planted_extent_lag3"] = req.custom_planted_extent_ha
-        latest_row["planted_extent_ha"] = req.custom_planted_extent_ha
-
-    # Apply what-if yield slider
-    if req.custom_yield_mt_ha is not None:
-        latest_row["yield_rolling_6m"] = req.custom_yield_mt_ha
-        latest_row["yield_mt_per_ha"] = req.custom_yield_mt_ha
-
-    a1_res = a1_models[crop].predict_row(latest_row)
-    import_vol = req.custom_import_volume_mt if req.custom_import_volume_mt is not None else float(latest_row.get("import_volume_mt", 0.0))
-    loss_val = req.custom_loss_pct if req.custom_loss_pct is not None else 0.15
-
-    # If both area and yield were explicitly customized in sandbox, adjust point forecast proportionally
-    base_area = float(latest_row.get("planted_extent_lag3") or 1.0)
-    base_yield = float(latest_row.get("yield_rolling_6m") or 1.0)
-    if req.custom_planted_extent_ha is not None and req.custom_yield_mt_ha is not None:
-        sim_supply = req.custom_planted_extent_ha * req.custom_yield_mt_ha * 0.85
-    else:
-        sim_supply = a1_res.point_forecast
-
-    spi_res = spi_engine.compute_spi(
-        crop=crop,
-        forecast_supply_mt=sim_supply,
-        month=int(latest_row["month"]),
-        import_volume_mt=import_vol,
-        loss_pct=loss_val,
-        glut_ratio_threshold=req.custom_glut_ratio_threshold,
-        shortage_ratio_threshold=req.custom_shortage_ratio_threshold,
-    )
-
-    scenarios_data = {
-        k: {
-            "scenario": v.scenario,
-            "supply_mt": v.supply_mt,
-            "demand_mt": v.demand_mt,
-            "gap_mt": v.gap_mt,
-            "spi_ratio": v.spi_ratio,
-            "spi_score": v.spi_score,
-            "spi_label": v.spi_label,
-        }
-        for k, v in spi_res.scenarios.items()
-    }
-
-    d_ver = compute_data_version()
-    m_ver = compute_model_version()
-    g_commit = get_git_commit()
-    prov_meta = compute_dataset_provenance(cached_df)
-
-    return {
-        "crop": crop,
-        "simulated_supply_mt": round(sim_supply, 1),
-        "simulated_spi": spi_res.spi_score,
-        "simulated_spi_ratio": spi_res.spi_ratio,
-        "primary_spi_ratio": spi_res.spi_ratio,
-        "simulated_label": spi_res.spi_label,
-        "primary_spi_label": spi_res.spi_label,
-        "simulated_gap_mt": spi_res.gap_mt,
-        "area_ha": req.custom_planted_extent_ha or float(latest_row.get("planted_extent_lag3", 0.0)),
-        "yield_mt_ha": req.custom_yield_mt_ha or float(latest_row.get("yield_rolling_6m", 0.0)),
-        "loss_pct": loss_val,
-        "action_summary": spi_res.action_summary,
-        "scenarios": scenarios_data,
-        "run_id": f"RUN-{g_commit[:7]}",
-        "data_version": d_ver,
-        "model_version": m_ver,
-        "data_quality": prov_meta["data_quality"],
-        "is_demo": prov_meta["is_demo"],
-        "db_fallback": prov_meta["db_fallback"],
-        "served_model": "LightGBM + Baseline Selector",
-        "assumptions_ref": "docs/assumptions.md",
-    }
+# SimulationRequest and simulate_scenario are imported from officer_router above.
+# Keep direct callers and the HTTP endpoint on the same implementation.
 
 
 # Farmer top-3 endpoint is registered via farmer_router (src/govisense/api/routes/farmer.py)

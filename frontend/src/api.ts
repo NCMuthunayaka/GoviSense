@@ -282,6 +282,7 @@ export function mapPlantingReportToGroundReport(r: PlantingReportApi): GroundRep
 
 export interface SimulationResult {
   crop: string
+  month?: number
   area_ha: number
   yield_mt_ha: number
   scenarios?: Partial<Record<"low" | "mid" | "high", {
@@ -298,11 +299,15 @@ export interface SimulationResult {
 
 export async function simulateScenarioApi(payload: {
   crop: string
+  month?: number
   custom_planted_extent_ha?: number
   custom_yield_mt_ha?: number
   custom_import_volume_mt?: number
   custom_loss_pct?: number
 }): Promise<SimulationResult> {
+  if (payload.month !== undefined && (!Number.isInteger(payload.month) || payload.month < 1 || payload.month > 12)) {
+    throw new Error("Demand month must be an integer from 1 to 12.")
+  }
   for (const value of [payload.custom_planted_extent_ha, payload.custom_yield_mt_ha]) {
     if (value !== undefined && (!Number.isFinite(value) || value < 0)) throw new Error("Area and yield must be finite, non-negative numbers.")
   }

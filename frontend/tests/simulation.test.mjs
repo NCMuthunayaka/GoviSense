@@ -35,7 +35,7 @@ globalThis.sessionStorage = { getItem: () => null }
 const api = await import(moduleUrl.href)
 
 test("simulation sends exact slider values with authentication and preserves all scenarios including zeros", async () => {
- const payload = { crop: "big_onion", custom_planted_extent_ha: 0, custom_yield_mt_ha: 2.5 }
+ const payload = { crop: "big_onion", month: 12, custom_planted_extent_ha: 0, custom_yield_mt_ha: 2.5 }
  const response = { crop: "big_onion", area_ha: 0, yield_mt_ha: 2.5, scenarios: { low: { supply_mt: 0 }, mid: { supply_mt: 0, gap_mt: -100 }, high: { supply_mt: 0 } } }
  globalThis.fetch = async (url, options) => {
   assert.equal(new URL(url).pathname, "/api/simulate")
@@ -70,5 +70,12 @@ test("negative and nonfinite slider inputs never reach the network", async () =>
  globalThis.fetch = async () => { assert.fail("unexpected network call") }
  for (const value of [-1, NaN, Infinity]) {
   await assert.rejects(() => api.simulateScenarioApi({ crop: "chilli", custom_planted_extent_ha: value }), /non-negative/)
+ }
+})
+
+test("invalid demand months never reach the network", async () => {
+ globalThis.fetch = async () => { assert.fail("unexpected network call") }
+ for (const month of [0, 13, 1.5, NaN, Infinity]) {
+  await assert.rejects(() => api.simulateScenarioApi({ crop: "big_onion", month }), /Demand month/)
  }
 })
