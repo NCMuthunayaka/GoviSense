@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 
 import '../data/auth_repository.dart';
@@ -98,10 +99,29 @@ class _AuthPageState extends State<AuthPage> {
 
   String _messageFor(Object e) {
     if (e is StateError) return e.message.toString();
+    if (e is FormatException) return e.message;
     if (e is DioException) {
       final data = e.response?.data;
-      if (data is Map && data['detail'] is String) {
-        return data['detail'] as String;
+      if (data is Map) {
+        final detail = data['detail'];
+        if (detail is String && detail.trim().isNotEmpty) {
+          return detail;
+        }
+        if (detail is List && detail.isNotEmpty) {
+          final messages = detail
+              .whereType<Map>()
+              .map((item) => item['msg']?.toString().trim() ?? '')
+              .where((msg) => msg.isNotEmpty)
+              .toList();
+          if (messages.isNotEmpty) {
+            return messages.join(' ');
+          }
+        }
+      }
+      if (e.type == DioExceptionType.connectionTimeout ||
+          e.type == DioExceptionType.sendTimeout ||
+          e.type == DioExceptionType.receiveTimeout) {
+        return 'The server took too long to respond. Please try again.';
       }
       if (e.response == null) {
         return 'Cannot reach the server. Check your connection and API address.';
@@ -156,6 +176,10 @@ class _AuthPageState extends State<AuthPage> {
                     controller: otpCtrl,
                     enabled: !busy,
                     keyboardType: TextInputType.number,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(6),
+                    ],
                     maxLength: 6,
                     decoration: const InputDecoration(
                       labelText: '6-digit code',
@@ -173,12 +197,14 @@ class _AuthPageState extends State<AuthPage> {
                               await AuthRepository.instance.forgotPassword(
                                 userCtrl.text,
                               );
+                              if (!ctx.mounted) return;
                               otpCtrl.clear();
                               setDialogState(() {
                                 busy = false;
                                 statusMsg = 'If an account exists for this email, a new code has been sent.';
                               });
                             } catch (e) {
+                              if (!ctx.mounted) return;
                               setDialogState(() {
                                 busy = false;
                                 dialogError = _messageFor(e);
@@ -237,9 +263,20 @@ class _AuthPageState extends State<AuthPage> {
                       });
                       try {
                         if (step == 'email') {
+                          final trimmedEmail = userCtrl.text.trim();
+                          if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                              .hasMatch(trimmedEmail)) {
+                            setDialogState(() {
+                              busy = false;
+                              dialogError =
+                                  'Enter a valid registered email address.';
+                            });
+                            return;
+                          }
                           await AuthRepository.instance.forgotPassword(
-                            userCtrl.text,
+                            trimmedEmail,
                           );
+                          if (!ctx.mounted) return;
                           setDialogState(() {
                             busy = false;
                             step = 'otp';
@@ -259,6 +296,7 @@ class _AuthPageState extends State<AuthPage> {
                                 email: userCtrl.text,
                                 otp: otpCtrl.text,
                               );
+                          if (!ctx.mounted) return;
                           setDialogState(() {
                             busy = false;
                             step = 'password';
@@ -303,6 +341,7 @@ class _AuthPageState extends State<AuthPage> {
                           }
                         }
                       } catch (e) {
+                        if (!ctx.mounted) return;
                         setDialogState(() {
                           busy = false;
                           dialogError = _messageFor(e);
@@ -354,6 +393,7 @@ class _AuthPageState extends State<AuthPage> {
             setState(() {
               _awaitingOfficerCode = false;
               _signUp = false;
+              _verificationCode.clear();
               _error = null;
             });
             ScaffoldMessenger.of(context).showSnackBar(
@@ -364,7 +404,19 @@ class _AuthPageState extends State<AuthPage> {
           }
           return;
         }
-        await AuthRepository.instance.login(_username.text, _password.text);
+        try {
+          await AuthRepository.instance.login(_username.text, _password.text);
+        } catch (loginError) {
+          if (mounted) {
+            setState(() {
+              _awaitingOfficerCode = false;
+              _signUp = false;
+              _verificationCode.clear();
+              _error = 'Email verified. ${_messageFor(loginError)}';
+            });
+          }
+          return;
+        }
       } else if (_signUp) {
         final signedIn = await AuthRepository.instance.register(
           username: _username.text,
@@ -743,9 +795,32 @@ class _AuthPageState extends State<AuthPage> {
                           ),
                           const SizedBox(height: 14),
                           TextFormField(
+                            controller: _username,
+                            enabled: !_loading,
+                            autocorrect: false,
+                            keyboardType: TextInputType.emailAddress,
+                            decoration: const InputDecoration(
+                              labelText: 'Officer email',
+                              prefixIcon: Icon(Icons.email_outlined),
+                            ),
+                            validator: (v) {
+                              final value = v?.trim() ?? '';
+                              if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
+                                  .hasMatch(value)) {
+                                return 'Enter your registered officer email';
+                              }
+                              return null;
+                            },
+                          ),
+                          const SizedBox(height: 14),
+                          TextFormField(
                             controller: _verificationCode,
                             enabled: !_loading,
                             keyboardType: TextInputType.number,
+                            inputFormatters: [
+                              FilteringTextInputFormatter.digitsOnly,
+                              LengthLimitingTextInputFormatter(6),
+                            ],
                             maxLength: 6,
                             decoration: const InputDecoration(
                               labelText: 'Email verification code',
@@ -786,12 +861,6 @@ class _AuthPageState extends State<AuthPage> {
                               onPressed: _loading
                                   ? null
                                   : () {
-                                      if (_username.text.trim().isEmpty) {
-                                        setState(() {
-                                          _error = 'Enter your officer username/email first.';
-                                        });
-                                        return;
-                                      }
                                       setState(() {
                                         _role = 'officer';
                                         _awaitingOfficerCode = true;

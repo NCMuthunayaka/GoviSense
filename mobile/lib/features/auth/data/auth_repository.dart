@@ -19,8 +19,8 @@ class AuthRepository extends ChangeNotifier {
             Dio(
               BaseOptions(
                 baseUrl: AppConfig.apiBaseUrl,
-                connectTimeout: const Duration(seconds: 10),
-                receiveTimeout: const Duration(seconds: 10),
+                connectTimeout: const Duration(seconds: 15),
+                receiveTimeout: const Duration(seconds: 25),
               ),
             ),
       ),
@@ -131,10 +131,15 @@ class AuthRepository extends ChangeNotifier {
     required String email,
     required String code,
   }) async {
-    await _client.post<Map<String, dynamic>>(
+    final res = await _client.post<Map<String, dynamic>>(
       '/api/auth/officer-registration/verify',
       data: {'email': email.trim(), 'code': code.trim()},
     );
+    if (res.data?['status'] != 'verified') {
+      throw const FormatException(
+        'The officer verification code could not be confirmed.',
+      );
+    }
   }
 
   Future<bool> refreshSession() async {

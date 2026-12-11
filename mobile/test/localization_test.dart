@@ -209,6 +209,52 @@ void main() {
     expect(recoveryEmail, 'farmer@example.test');
   });
 
+  testWidgets('password recovery validates email before requesting a code', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(localizedHarness(const AuthPage()));
+    await tester.ensureVisible(find.text('Forgot password?'));
+    await tester.tap(find.text('Forgot password?'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Send code'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Enter a valid registered email address.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets(
+    'officer verification screen exposes email field and strips spaces from pasted code',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(localizedHarness(const AuthPage()));
+
+      await tester.ensureVisible(
+        find.text('Have an approved officer account? Verify your email code'),
+      );
+      await tester.tap(
+        find.text('Have an approved officer account? Verify your email code'),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Officer email'), findsOneWidget);
+      expect(find.text('Email verification code'), findsOneWidget);
+
+      final fields = find.byType(TextFormField);
+      await tester.enterText(fields.at(0), 'officer@example.test');
+      await tester.enterText(fields.at(1), ' 123 456 ');
+      await tester.pumpAndSettle();
+
+      expect(find.text('123456'), findsOneWidget);
+    },
+  );
+
   testWidgets('sign-up requires matching password confirmation', (
     tester,
   ) async {
