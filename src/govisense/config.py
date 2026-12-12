@@ -109,6 +109,13 @@ HARVEST_WINDOW_WEIGHTS: Dict[str, Any] = {
 
 @dataclass
 class GoviSenseSettings:
+    # Temporary, explicitly enabled demonstration path for projections from
+    # historical data that is older than the production freshness threshold.
+    # Keep this off in production unless a demonstration is being run.
+    allow_stale_forecasts: bool = field(
+        default_factory=lambda: os.getenv("ALLOW_STALE_FORECASTS", "false").strip().lower()
+        in ("1", "true", "yes", "on")
+    )
     pilot_district: str = "Anuradhapura"
     secondary_district: str = "Matale"
     national_population: float = 22_200_000.0  # DCS Sri Lanka Census projection

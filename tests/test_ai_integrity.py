@@ -253,8 +253,9 @@ def test_historical_training_and_recursive_projection_end_to_end(monkeypatch):
     monkeypatch.setitem(module.PriceForecaster._LGB_PARAMS, "num_threads", 1)
     result = module.advisor_projection("big_onion", "2024-12-15", "historical-test")
     assert result["cutoff"] == "2024-11-01"
-    assert len(result["steps"]) == 16
+    assert len(result["steps"]) == 12
     assert result["steps"][0].row.year_month == "2024-12"
+    assert result["steps"][-1].row.year_month == "2025-11"
     assert all(np.isfinite(step.price.best_forecast) for step in result["steps"])
 
 

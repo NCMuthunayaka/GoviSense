@@ -169,6 +169,10 @@ export function FarmerScreen({
                     district: data.district,
                     totalLandAcres: data.landSize,
                     pseudonymousConsent: data.consent,
+                    plantingMonth: data.plantingMonth,
+                    waterSource: data.waterSource,
+                    waterReliability: data.waterReliability,
+                    conditionsConfirmed: data.conditionsConfirmed,
                   })
                 }
                 setCurrentPage("home")

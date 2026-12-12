@@ -564,9 +564,53 @@ def get_latest_forecasts(crop: Optional[str] = None):
         monthly_series = build_monthly_series(
             (row for _, row in history.iterrows()), a1_models[crop], spi_engine, crop
         )
+        projection = []
+        projection_label = None
+        observation_cutoff = str(latest_row["year_month"])
+        if settings.allow_stale_forecasts:
+            from govisense.models.forecast_origin import forecast_from_origin
+
+            observed = cached_df[cached_df["crop"] == crop].sort_values("date")
+            if "source" in observed:
+                observed = observed[observed["source"].isin(("real", "anchor", "interpolated"))]
+            if "is_demo" in observed:
+                observed = observed[~observed["is_demo"].fillna(True).astype(bool)]
+            origin = pd.Timestamp(observed["date"].max())
+            observation_cutoff = origin.strftime("%Y-%m")
+            window_start = pd.Timestamp.now().to_period("M")
+            window_end = window_start + 11
+            projection_horizon = max(1, (window_end - origin.to_period("M")).n)
+            steps = forecast_from_origin(observed, a1_models[crop], a2_models[crop], projection_horizon)
+            for step in steps:
+                step_period = pd.Period(str(step.row["year_month"]), freq="M")
+                if not window_start <= step_period <= window_end:
+                    continue
+                pressure = spi_engine.compute_spi(
+                    crop=crop,
+                    forecast_supply_mt=step.supply.point_forecast,
+                    month=int(step.row["month"]),
+                    target_date=str(step.row["year_month"]),
+                    import_volume_mt=float(step.row.get("import_volume_mt", 0.0)),
+                )
+                mid = pressure.scenarios["mid"]
+                projection.append({
+                    "period": str(step.row["year_month"]),
+                    "supply_mt": mid.supply_mt,
+                    "demand_mt": mid.demand_mt,
+                    "spi_ratio": mid.spi_ratio,
+                    "wholesale_price_p10": step.price.lower_bound,
+                    "wholesale_price_p50": step.price.best_forecast,
+                    "wholesale_price_p90": step.price.upper_bound,
+                })
+            projection_label = "Demonstration projection"
         results[crop] = {
             "monthly_series": monthly_series,
             "monthly_series_note": "Model estimates for the latest available data periods; not future forecasts or out-of-sample validation.",
+            "monthly_projection": projection,
+            "monthly_projection_note": projection_label or "Forward projections are enabled only in demonstration mode.",
+            "forecast_label": projection_label,
+            "observation_cutoff": observation_cutoff,
+            "forecast_horizon_months": len(projection),
             "crop": crop,
             "crop_name": settings.crops[crop].name_en,
             "crop_name_si": settings.crops[crop].name_si,
@@ -735,7 +779,8 @@ def get_latest_forecasts(crop: Optional[str] = None):
         "data_quality": data_quality,
         "data_age_days": data_age_days,
         "data_available": True,
-        "is_demo": prov_meta["is_demo"],
+        "is_demo": bool(settings.allow_stale_forecasts or prov_meta["is_demo"]),
+        "demonstration_mode": bool(settings.allow_stale_forecasts),
         "source_type": "historical_model_estimate",
             "forecast_note": "Estimate for the observed period; not a future forecast or held-out accuracy result",
         "db_fallback": db_fallback,
@@ -1330,7 +1375,35 @@ def get_price_outlook(crop_id: Optional[str] = Query(None)):
         p50 = float(a2_res.best_forecast)
         p10 = float(a2_res.lower_bound)
         p90 = float(a2_res.upper_bound)
-        retail_p50 = compute_modeled_retail_price(p50, crop=crop)
+        retail_p50 = float(a2_res.modeled_retail_price)
+        monthly_forecast = []
+        observation_cutoff = str(latest_row["year_month"])
+        if settings.allow_stale_forecasts:
+            from govisense.models.forecast_origin import forecast_from_origin
+
+            observed = cached_df[cached_df["crop"] == crop].sort_values("date")
+            if "source" in observed:
+                observed = observed[observed["source"].isin(("real", "anchor", "interpolated"))]
+            if "is_demo" in observed:
+                observed = observed[~observed["is_demo"].fillna(True).astype(bool)]
+            observation_cutoff = pd.Timestamp(observed["date"].max()).strftime("%Y-%m")
+            origin = pd.Timestamp(observed["date"].max())
+            window_start = pd.Timestamp.now().to_period("M")
+            window_end = window_start + 11
+            projection_horizon = max(1, (window_end - origin.to_period("M")).n)
+            for step in forecast_from_origin(observed, a1_models[crop], a2_models[crop], projection_horizon):
+                step_period = pd.Period(str(step.row["year_month"]), freq="M")
+                if not window_start <= step_period <= window_end:
+                    continue
+                monthly_forecast.append({
+                    "period": str(step.row["year_month"]),
+                    "farmgate_p10": float(step.price.lower_bound),
+                    "farmgate_p50": float(step.price.best_forecast),
+                    "farmgate_p90": float(step.price.upper_bound),
+                    "retail_p10": float(step.price.retail_band_low),
+                    "retail_p50": float(step.price.modeled_retail_price),
+                    "retail_p90": float(step.price.retail_band_high),
+                })
 
         # Pull past 6 months trend
         past_6 = cached_df[cached_df["crop"] == crop].sort_values("date").tail(6)
@@ -1357,9 +1430,9 @@ def get_price_outlook(crop_id: Optional[str] = Query(None)):
                 "p90": p90,
             },
             "retail_price": {
-                "p10": compute_modeled_retail_price(p10, crop=crop),
+                "p10": float(a2_res.retail_band_low),
                 "p50": retail_p50,
-                "p90": compute_modeled_retail_price(p90, crop=crop),
+                "p90": float(a2_res.retail_band_high),
             },
             "fair_floor_price_rs_kg": req.min_fair_farmgate_price,
             "direction": a2_res.direction,
@@ -1368,6 +1441,10 @@ def get_price_outlook(crop_id: Optional[str] = Query(None)):
             "price_model_used": "SARIMAX-LightGBM-ensemble",
             "supply_model_used": "A1-VolumeForecaster",
             "historical_trend": history_points,
+            "monthly_forecast": monthly_forecast,
+            "forecast_horizon_months": len(monthly_forecast),
+            "forecast_label": "Demonstration projection" if settings.allow_stale_forecasts else "Latest-period model estimate",
+            "observation_cutoff": observation_cutoff,
         }
 
     d_ver = compute_data_version()
@@ -1394,7 +1471,8 @@ def get_price_outlook(crop_id: Optional[str] = Query(None)):
         "model_version": m_ver,
         "data_quality": data_quality,
         "data_age_days": data_age_days,
-        "is_demo": prov_meta["is_demo"],
+        "is_demo": bool(settings.allow_stale_forecasts or prov_meta["is_demo"]),
+        "demonstration_mode": bool(settings.allow_stale_forecasts),
         "db_fallback": prov_meta["db_fallback"],
         "served_model": "SARIMAX-LightGBM-ensemble",
         "assumptions_ref": "docs/assumptions.md",

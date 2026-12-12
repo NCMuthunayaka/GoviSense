@@ -35,6 +35,25 @@ export interface CropItem {
   }
   risk: MarketRisk
   spiScore: number | null // Supply Pressure Index (e.g. 0.98 = balanced, 0.77 = shortage, 1.42 = oversupply)
+  priceForecast?: {
+    p10: number
+    p50: number
+    p90: number
+    retailP10: number | null
+    retailP50: number | null
+    retailP90: number | null
+    targetMonth: string
+  } | null
+  monthlyPriceRanges12m?: Array<{
+    targetMonth: string
+    p10: number
+    p50: number
+    p90: number
+    retailP10: number | null
+    retailP50: number | null
+    retailP90: number | null
+  }>
+  forecastLabel?: string | null
   perspectiveRisk: LocalizedString // e.g. "Prices likely firm at harvest"
   waterNeed: 1 | 2 | 3 // 1: Low, 2: Moderate, 3: High
   waterLabel: LocalizedString
@@ -94,6 +113,10 @@ export interface FarmerProfileData {
   district: string
   division: string
   totalLandAcres: number
+  plantingMonth?: number | null
+  waterSource?: "rainfall" | "canal_tank" | "well" | "other" | null
+  waterReliability?: "reliable" | "limited" | "uncertain" | null
+  conditionsConfirmed?: boolean
   primaryCropInterest: string
   pseudonymousConsent: boolean
   dataVersion: string

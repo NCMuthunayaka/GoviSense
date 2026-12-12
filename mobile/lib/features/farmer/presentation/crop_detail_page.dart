@@ -241,12 +241,81 @@ class CropDetailPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 14),
 
+                if (crop.hasPriceData && crop.harvestPriceForecast != null)
+                  _buildCard(
+                    title: 'HARVEST PRICE FORECAST',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (crop.forecastLabel.isNotEmpty)
+                          LocalizedText(
+                            crop.forecastLabel,
+                            style: const TextStyle(fontSize: 11, color: AppTheme.oversupply, fontWeight: FontWeight.bold),
+                          ),
+                        LocalizedText(
+                          '${crop.harvestPriceForecast!.month}: Rs ${crop.harvestPriceForecast!.p50.toStringAsFixed(1)} / kg wholesale (P10–P90 ${crop.harvestPriceForecast!.p10.toStringAsFixed(1)}–${crop.harvestPriceForecast!.p90.toStringAsFixed(1)})',
+                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold, color: AppTheme.ink),
+                        ),
+                        if (crop.harvestPriceForecast!.retailP50 != null)
+                          LocalizedText(
+                            'Retail midpoint: Rs ${crop.harvestPriceForecast!.retailP50!.toStringAsFixed(1)} / kg',
+                            style: const TextStyle(fontSize: 11, color: AppTheme.neutral600),
+                          ),
+                        if (crop.monthlyPriceForecasts.isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            height: 100,
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: crop.monthlyPriceForecasts.map((point) {
+                                final max = crop.monthlyPriceForecasts.map((p) => p.p90).fold<double>(1, (a, b) => a > b ? a : b);
+                                final rangeHeight = (point.p90 / max * 72).clamp(4.0, 72.0).toDouble();
+                                final medianHeight = (point.p50 / max * 72).clamp(3.0, rangeHeight).toDouble();
+                                return Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 1),
+                                    child: Column(
+                                      mainAxisAlignment: MainAxisAlignment.end,
+                                      children: [
+                                        SizedBox(
+                                          height: rangeHeight,
+                                          child: Align(
+                                            alignment: Alignment.bottomCenter,
+                                            child: Container(
+                                              height: medianHeight,
+                                              decoration: const BoxDecoration(
+                                                color: AppTheme.primary,
+                                                borderRadius: BorderRadius.vertical(top: Radius.circular(3)),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(height: 3),
+                                        Text(point.month.length >= 7 ? point.month.substring(5) : point.month, style: const TextStyle(fontSize: 8, color: AppTheme.neutral600)),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          const LocalizedText('Monthly wholesale P10–P90 scenarios; not a coverage guarantee.', style: TextStyle(fontSize: 10, color: AppTheme.neutral600)),
+                        ],
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: 14),
+
                 // 3. Market Supply Pressure (SPI)
                 _buildCard(
                   title: 'HARVEST MARKET PRESSURE (SPI)',
                   child: Column(
                     children: [
-                      MiniGaugeWidget(score: crop.spiScore, risk: crop.risk),
+                      if (crop.hasSpiData)
+                        MiniGaugeWidget(score: crop.spiScore, risk: crop.risk)
+                      else
+                        const LocalizedText('Market forecast unavailable'),
                       const SizedBox(height: 12),
                       Container(
                         padding: const EdgeInsets.all(12),

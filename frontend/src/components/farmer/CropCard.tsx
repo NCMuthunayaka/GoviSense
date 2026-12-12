@@ -106,6 +106,19 @@ export function CropCard({
           </div>
         </div>
 
+        {crop.priceForecast && <div className="mt-3 rounded-xl border border-stone-200 bg-white px-3 py-2">
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-stone-600">Harvest price</span>
+            <strong className="font-mono text-stone-900">Rs {crop.priceForecast.p50.toFixed(1)}/kg</strong>
+          </div>
+          <div className="mt-0.5 flex items-center justify-between gap-2 text-[10px] text-stone-500">
+            <span>{crop.priceForecast.targetMonth} wholesale P10–P90</span>
+            <span>{crop.priceForecast.p10.toFixed(1)}–{crop.priceForecast.p90.toFixed(1)}</span>
+          </div>
+          {crop.priceForecast.retailP50 !== null && <div className="mt-1 text-[10px] text-stone-500">Retail midpoint Rs {crop.priceForecast.retailP50.toFixed(1)}/kg</div>}
+          {crop.forecastLabel && <div className="mt-1 text-[10px] font-semibold text-amber-700">{crop.forecastLabel}</div>}
+        </div>}
+
         {/* Perspective-Aware Risk Badge */}
         <div className="mt-3.5">
           <div

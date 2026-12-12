@@ -62,6 +62,24 @@ export function mapApiCropToCropItem(raw: any, _landAcres: number): CropItem {
   const maxProfit = finite(profit?.p90_rs_per_acre)
   const band = String(raw.spi_band_at_harvest || "unknown").toLowerCase()
   const spi = finite(raw.spi_ratio_at_harvest)
+  const rawPrice = raw.price_forecast
+  const priceForecast = rawPrice && [rawPrice.p10_rs_kg, rawPrice.p50_rs_kg, rawPrice.p90_rs_kg]
+    .every((value: unknown) => finite(value) !== null)
+    ? {
+      p10: finite(rawPrice.p10_rs_kg)!, p50: finite(rawPrice.p50_rs_kg)!, p90: finite(rawPrice.p90_rs_kg)!,
+      retailP10: finite(rawPrice.retail_p10_rs_kg), retailP50: finite(rawPrice.retail_p50_rs_kg), retailP90: finite(rawPrice.retail_p90_rs_kg),
+      targetMonth: String(rawPrice.target_month || ""),
+    }
+    : null
+  const monthlyPriceRanges12m = Array.isArray(raw.monthly_price_ranges_12m)
+    ? raw.monthly_price_ranges_12m.filter((item: any) =>
+      [item.p10_rs_kg, item.p50_rs_kg, item.p90_rs_kg].every((value: unknown) => finite(value) !== null))
+      .map((item: any) => ({
+        targetMonth: String(item.target_month || ""),
+        p10: finite(item.p10_rs_kg)!, p50: finite(item.p50_rs_kg)!, p90: finite(item.p90_rs_kg)!,
+        retailP10: finite(item.retail_p10_rs_kg), retailP50: finite(item.retail_p50_rs_kg), retailP90: finite(item.retail_p90_rs_kg),
+      }))
+    : []
   const risk: MarketRisk = spi === null ? "unknown" : band === "glut" ? "oversupply"
     : band === "shortage" ? "shortage" : band === "balanced" ? "balanced" : "unknown"
   const riskText = risk === "unknown" ? "Market forecast unavailable"
@@ -84,7 +102,8 @@ export function mapApiCropToCropItem(raw: any, _landAcres: number): CropItem {
     profitRange: { min: minProfit, max: maxProfit,
       formatted: minProfit === null || maxProfit === null ? unavailable
         : localized(`Rs ${Math.round(minProfit).toLocaleString()} ? ${Math.round(maxProfit).toLocaleString()} (wholesale scenario)`) },
-    risk, spiScore: spi,
+    risk, spiScore: spi, priceForecast, monthlyPriceRanges12m,
+    forecastLabel: typeof raw.forecast_label === "string" ? raw.forecast_label : null,
     perspectiveRisk: localized(riskText),
     waterNeed, waterLabel: waterMm === null ? unavailable : localized(`${waterMm} mm / season`),
     plantWindow: raw.planting_window ? localized(raw.planting_window) : unavailable,
@@ -142,6 +161,10 @@ export class FarmerService {
         farmer_id: profile.farmerId || undefined,
         district: district || profile.district || undefined,
         land_ha: landSize > 0 ? landSize * 0.404686 : undefined,
+        month: profile.plantingMonth ?? undefined,
+        water_source: profile.waterSource ?? undefined,
+        water_reliability: profile.waterReliability ?? undefined,
+        conditions_confirmed: profile.conditionsConfirmed === true,
       })
       if (top3Res && Array.isArray(top3Res.top3)) {
         return top3Res.top3.filter((crop: any) => typeof crop?.crop_id === "string" && crop.crop_id.trim()).map((crop: any) => mapApiCropToCropItem(crop, landSize))

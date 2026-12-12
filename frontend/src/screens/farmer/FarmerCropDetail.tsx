@@ -62,6 +62,26 @@ export function FarmerCropDetail({
       </div>
 
       <div className="space-y-5 p-4">
+        {crop.priceForecast && <div className="rounded-3xl border border-stone-200 bg-white p-5 shadow-sm">
+          <div className="flex items-center justify-between gap-3">
+            <div><span className="text-xs font-bold uppercase tracking-wider text-stone-500">Harvest price forecast</span>
+              <p className="mt-1 text-xs text-stone-500">{crop.priceForecast.targetMonth} · wholesale Rs {crop.priceForecast.p10.toFixed(1)}–{crop.priceForecast.p90.toFixed(1)}/kg</p></div>
+            {crop.forecastLabel && <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[10px] font-semibold text-amber-800">{crop.forecastLabel}</span>}
+          </div>
+          {crop.priceForecast.retailP50 !== null && <p className="mt-2 text-xs text-stone-600">Retail midpoint: Rs {crop.priceForecast.retailP50.toFixed(1)}/kg</p>}
+          {crop.monthlyPriceRanges12m && crop.monthlyPriceRanges12m.length > 0 && <div className="mt-4" aria-label="Twelve-month wholesale price forecast chart">
+            <div className="flex h-24 items-end gap-1 border-b border-stone-200">
+              {crop.monthlyPriceRanges12m.map((point) => {
+                const max = Math.max(...crop.monthlyPriceRanges12m!.map((entry) => entry.p90), 1)
+                return <div key={point.targetMonth} className="flex h-full min-w-0 flex-1 flex-col justify-end" title={`${point.targetMonth}: Rs ${point.p10.toFixed(1)}–${point.p90.toFixed(1)}/kg`}>
+                  <div className="w-full rounded-t bg-emerald-200" style={{ height: `${Math.max(4, point.p90 / max * 100)}%` }}><div className="w-full rounded-t bg-emerald-700" style={{ height: `${point.p50 / Math.max(point.p90, 1) * 100}%` }} /></div>
+                  <span className="mt-1 text-center text-[8px] text-stone-500">{point.targetMonth.slice(5)}</span>
+                </div>
+              })}
+            </div>
+            <p className="mt-2 text-[10px] text-stone-500">Monthly wholesale P10–P90 scenario ranges (not a coverage guarantee).</p>
+          </div>}
+        </div>}
         {/* 1. Return Breakdown Card */}
         <div className="rounded-3xl border border-stone-200 bg-white p-5 shadow-sm">
           <span className="text-xs font-bold uppercase tracking-wider text-stone-500">

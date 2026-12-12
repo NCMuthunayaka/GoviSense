@@ -2,6 +2,22 @@ import '../../../core/localization/app_translations.dart';
 
 enum MarketRisk { shortage, balanced, oversupply }
 
+class PriceForecastPoint {
+  const PriceForecastPoint({
+    required this.month,
+    required this.p10,
+    required this.p50,
+    required this.p90,
+    this.retailP50,
+  });
+
+  final String month;
+  final double p10;
+  final double p50;
+  final double p90;
+  final double? retailP50;
+}
+
 class CropItem {
   const CropItem({
     required this.id,
@@ -52,6 +68,9 @@ class CropItem {
     this.asOf = '',
     this.modelVersion = '',
     this.dataVersion = '',
+    this.forecastLabel = '',
+    this.harvestPriceForecast,
+    this.monthlyPriceForecasts = const [],
   });
 
   final String id;
@@ -102,6 +121,9 @@ class CropItem {
   final String asOf;
   final String modelVersion;
   final String dataVersion;
+  final String forecastLabel;
+  final PriceForecastPoint? harvestPriceForecast;
+  final List<PriceForecastPoint> monthlyPriceForecasts;
 
   String localizedName(AppLanguage lang) {
     switch (lang) {

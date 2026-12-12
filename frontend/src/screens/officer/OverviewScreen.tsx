@@ -63,7 +63,10 @@ export function OverviewScreen({
           <div className="heat-table">
             <div className="heat-row heat-row--head"><span>Crop</span>{months.map(month => <span key={month}>{month}</span>)}</div>
             <div className="heat-row"><strong>{crop}</strong>{months.map((month, index) => {
-              const seriesPoint = apiCropData?.monthly_series?.find(item => {
+              const riskSeries = apiCropData?.monthly_projection?.length
+                ? apiCropData.monthly_projection
+                : apiCropData?.monthly_series
+              const seriesPoint = riskSeries?.find(item => {
                 const m = Number(item.period?.slice(5, 7)) - 1
                 return m === index
               })

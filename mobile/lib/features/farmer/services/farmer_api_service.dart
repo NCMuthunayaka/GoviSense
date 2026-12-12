@@ -410,7 +410,7 @@ class FarmerApiService {
         : const <String, dynamic>{};
     final p10Raw = range['p10_rs_per_acre'];
     final p90Raw = range['p90_rs_per_acre'];
-    final hasPriceData =
+    final hasProfitData =
         p10Raw is num && p10Raw.isFinite && p90Raw is num && p90Raw.isFinite;
     final p10 = _number(p10Raw);
     final p90 = _number(p90Raw);
@@ -434,6 +434,40 @@ class FarmerApiService {
         : MarketRisk.balanced;
     final spiRaw = json['spi_ratio_at_harvest'];
     final hasSpiData = spiRaw is num && spiRaw.isFinite;
+    final priceJson = json['price_forecast'] is Map
+        ? Map<String, dynamic>.from(json['price_forecast'] as Map)
+        : null;
+    final hasPriceData = priceJson != null &&
+            priceJson['p10_rs_kg'] is num &&
+            priceJson['p50_rs_kg'] is num &&
+            priceJson['p90_rs_kg'] is num &&
+            (priceJson['p10_rs_kg'] as num).isFinite &&
+            (priceJson['p50_rs_kg'] as num).isFinite &&
+            (priceJson['p90_rs_kg'] as num).isFinite;
+    final harvestPriceForecast = hasPriceData
+        ? PriceForecastPoint(
+            month: priceJson['target_month']?.toString() ?? '',
+            p10: _number(priceJson['p10_rs_kg']),
+            p50: _number(priceJson['p50_rs_kg']),
+            p90: _number(priceJson['p90_rs_kg']),
+            retailP50: priceJson['retail_p50_rs_kg'] is num
+                ? _number(priceJson['retail_p50_rs_kg'])
+                : null,
+          )
+        : null;
+    final monthlyPriceForecasts = (json['monthly_price_ranges_12m'] as List? ?? const [])
+        .whereType<Map>()
+        .where((point) => point['p10_rs_kg'] is num && point['p50_rs_kg'] is num && point['p90_rs_kg'] is num)
+        .map((point) => PriceForecastPoint(
+              month: point['target_month']?.toString() ?? '',
+              p10: _number(point['p10_rs_kg']),
+              p50: _number(point['p50_rs_kg']),
+              p90: _number(point['p90_rs_kg']),
+              retailP50: point['retail_p50_rs_kg'] is num
+                  ? _number(point['retail_p50_rs_kg'])
+                  : null,
+            ))
+        .toList(growable: false);
     final costVal = json['estimated_cost_per_acre_rs'];
     final costStr = (costVal is num && costVal.isFinite && costVal > 0)
         ? 'Rs ${costVal.round()} / acre'
@@ -448,11 +482,11 @@ class FarmerApiService {
       photoCredit: json['photo_credit']?.toString() ?? '',
       profitMin: p10.round(),
       profitMax: p90.round(),
-      profitFormattedEn: hasPriceData
+      profitFormattedEn: hasProfitData
           ? _range(p10, p90)
           : 'Margin estimate unavailable',
-      profitFormattedSi: hasPriceData ? _range(p10, p90) : 'මිල දත්ත නොමැත',
-      profitFormattedTa: hasPriceData ? _range(p10, p90) : 'விலை தரவு இல்லை',
+      profitFormattedSi: hasProfitData ? _range(p10, p90) : 'මිල දත්ත නොමැත',
+      profitFormattedTa: hasProfitData ? _range(p10, p90) : 'விலை தரவு இல்லை',
       risk: risk,
       spiScore: hasSpiData ? spiRaw.toDouble() : 0.0,
       riskTextEn: hasSpiData ? riskText : 'Supply pressure data unavailable',
@@ -506,6 +540,9 @@ class FarmerApiService {
       asOf: root?['as_of']?.toString() ?? '',
       modelVersion: root?['model_version']?.toString() ?? '',
       dataVersion: root?['data_version']?.toString() ?? '',
+      forecastLabel: json['forecast_label']?.toString() ?? '',
+      harvestPriceForecast: harvestPriceForecast,
+      monthlyPriceForecasts: monthlyPriceForecasts,
     );
   }
 

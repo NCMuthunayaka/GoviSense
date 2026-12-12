@@ -82,11 +82,23 @@ export interface CropForecastData {
   is_demo?: boolean
   source_type?: string
   monthly_series_note?: string
+  monthly_projection_note?: string
+  forecast_label?: string | null
+  observation_cutoff?: string
   monthly_series?: Array<{
     period: string
     supply_mt: number
     demand_mt: number
     spi_ratio: number
+  }>
+  monthly_projection?: Array<{
+    period: string
+    supply_mt: number
+    demand_mt: number
+    spi_ratio: number
+    wholesale_price_p10?: number
+    wholesale_price_p50?: number
+    wholesale_price_p90?: number
   }>
   ai1_harvest_forecast: {
     point_forecast_mt: number

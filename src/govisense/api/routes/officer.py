@@ -138,9 +138,11 @@ def simulate_scenario(req: SimulationRequest):
         "model_version": m_ver,
         "data_quality": "real",
         "data_available": True,
-        "is_demo": False,
+        "is_demo": bool(settings.allow_stale_forecasts),
+        "demonstration_mode": bool(settings.allow_stale_forecasts),
+        "forecast_label": "Demonstration scenario" if settings.allow_stale_forecasts else "What-if scenario",
         "source_type": "scenario_simulation",
-        "served_model": "LightGBM + Baseline Selector",
+        "served_model": "AI 3 Supply Pressure Engine",
         "assumptions_ref": "docs/assumptions.md",
     }
 

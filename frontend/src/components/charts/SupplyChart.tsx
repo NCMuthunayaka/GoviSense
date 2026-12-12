@@ -31,7 +31,10 @@ export function SupplyChart({
   onSelectMonth: (month: number) => void
   apiCropData?: CropForecastData
 }) {
-  const series: MonthlyEstimate[] = (apiCropData?.monthly_series || []).filter(
+  const displaySeries: MonthlyEstimate[] = apiCropData?.monthly_projection?.length
+    ? apiCropData.monthly_projection
+    : apiCropData?.monthly_series || []
+  const series: MonthlyEstimate[] = displaySeries.filter(
     (point) =>
       typeof point.period === "string" &&
       Number.isFinite(point.supply_mt) &&
@@ -77,8 +80,12 @@ export function SupplyChart({
         ) : (
           <p className="original-empty">Monthly supply and demand estimates are unavailable.</p>
         )}
-        {apiCropData?.monthly_series_note && (
-          <p className="original-empty">{apiCropData.monthly_series_note}</p>
+        {(apiCropData?.monthly_projection_note || apiCropData?.monthly_series_note) && (
+          <p className="original-empty">
+            {apiCropData.monthly_projection?.length
+              ? `${apiCropData.forecast_label || "Projection"} from observed cutoff ${apiCropData.observation_cutoff || "unknown"}.`
+              : apiCropData.monthly_projection_note || apiCropData.monthly_series_note}
+          </p>
         )}
         {selected && (
           <p className="original-empty">

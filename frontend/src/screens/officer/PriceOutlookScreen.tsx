@@ -60,6 +60,25 @@ export function PriceOutlookScreen({
               return <div className="original-price-row" key={label}><strong>{label}</strong>{valid ? <div><div className="original-price-band"><i style={{ left: `${position}%` }} /></div><div className="original-price-labels"><span>{displayNumber(band.p10)}</span><strong>{displayNumber(band.p50)} Rs/kg</strong><span>{displayNumber(band.p90)}</span></div></div> : <p>Interval not available</p>}</div>
             })}
           </div>
+          {Array.isArray(outlook.monthly_forecast) && outlook.monthly_forecast.length > 0 && (() => {
+            const points = outlook.monthly_forecast
+            const low = Math.min(...points.map((point: any) => point.farmgate_p10))
+            const high = Math.max(...points.map((point: any) => point.farmgate_p90))
+            const span = Math.max(1, high - low)
+            return <div style={{ marginTop: 20 }}>
+              <h3 style={{ fontSize: 14, fontWeight: 700 }}>Monthly forecast ({outlook.forecast_label})</h3>
+              <p className="original-empty">Projected from observed cutoff {outlook.observation_cutoff}. Bands use AI 2 model outputs.</p>
+              <div style={{ display: "grid", gridTemplateColumns: `repeat(${points.length}, minmax(34px, 1fr))`, gap: 6, alignItems: "end", overflowX: "auto", minHeight: 150 }} aria-label="Monthly wholesale price forecast">
+                {points.map((point: any) => {
+                  const height = Math.max(6, (point.farmgate_p50 - low) / span * 100)
+                  return <div key={point.period} title={`${point.period}: P10 ${point.farmgate_p10}, P50 ${point.farmgate_p50}, P90 ${point.farmgate_p90} Rs/kg`} style={{ minWidth: 34, textAlign: "center" }}>
+                    <div style={{ height: `${height}px`, minHeight: 6, background: "var(--color-primary, #25845b)", borderRadius: "5px 5px 0 0" }} />
+                    <small style={{ fontSize: 9 }}>{point.period.slice(5)}</small>
+                  </div>
+                })}
+              </div>
+            </div>
+          })()}
           <div className="data-table-wrap">
             <table className="data-table">
               <thead>

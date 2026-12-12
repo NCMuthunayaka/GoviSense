@@ -6,7 +6,11 @@ import { getTranslations } from "../../i18n"
 interface FarmerOnboardingProps {
   language: Language
   onSelectLanguage: (lang: Language) => void
-  onComplete: (data: { district: string; landSize: number; consent: boolean }) => void
+  onComplete: (data: {
+    district: string; landSize: number; consent: boolean; plantingMonth: number
+    waterSource: "rainfall" | "canal_tank" | "well" | "other"
+    waterReliability: "reliable" | "limited" | "uncertain"; conditionsConfirmed: boolean
+  }) => void
 }
 
 const DISTRICTS = [
@@ -32,6 +36,10 @@ export function FarmerOnboarding({
   const [district, setDistrict] = useState("Anuradhapura")
   const [landSize, setLandSize] = useState(1.5)
   const [consent, setConsent] = useState(true)
+  const [plantingMonth, setPlantingMonth] = useState<number | null>(null)
+  const [waterSource, setWaterSource] = useState<"rainfall" | "canal_tank" | "well" | "other" | null>(null)
+  const [waterReliability, setWaterReliability] = useState<"reliable" | "limited" | "uncertain" | null>(null)
+  const [conditionsConfirmed, setConditionsConfirmed] = useState(false)
 
   const languageOptions: Array<{ id: Language; label: string; native: string; desc: string }> = [
     { id: "si", label: "Sinhala", native: "සිංහල", desc: "ස්වදේශික ගොවි උපදෙස්" },
@@ -41,8 +49,8 @@ export function FarmerOnboarding({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    if (!consent) return
-    onComplete({ district, landSize, consent })
+    if (!consent || plantingMonth === null || waterSource === null || waterReliability === null || !conditionsConfirmed) return
+    onComplete({ district, landSize, consent, plantingMonth, waterSource, waterReliability, conditionsConfirmed })
   }
 
   return (
@@ -164,6 +172,30 @@ export function FarmerOnboarding({
           </div>
         </div>
 
+        <div className="space-y-3 rounded-2xl border border-stone-200 bg-white p-4">
+          <h3 className="text-xs font-bold uppercase tracking-wide text-stone-800">{t.onboarding.farmConditions}</h3>
+          <label className="block text-xs font-semibold text-stone-700">{t.onboarding.plantingMonth}
+            <select aria-label="Planned planting month" value={plantingMonth ?? ""} onChange={(event) => setPlantingMonth(event.target.value ? Number(event.target.value) : null)} className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm">
+              <option value="">{t.onboarding.selectMonth}</option>
+              {Array.from({ length: 12 }, (_, index) => <option key={index + 1} value={index + 1}>{new Date(2000, index, 1).toLocaleString(language, { month: "long" })}</option>)}
+            </select>
+          </label>
+          <label className="block text-xs font-semibold text-stone-700">{t.onboarding.waterSource}
+            <select aria-label="Main water source" value={waterSource ?? ""} onChange={(event) => setWaterSource((event.target.value || null) as typeof waterSource)} className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm">
+              <option value="">{t.onboarding.selectSource}</option><option value="rainfall">{language === "si" ? "වර්ෂාපතනය" : language === "ta" ? "மழைநீர்" : "Rainfall"}</option><option value="canal_tank">{language === "si" ? "ඇළ හෝ වැව" : language === "ta" ? "கால்வாய் அல்லது குளம்" : "Canal or tank"}</option><option value="well">{language === "si" ? "ළිඳ" : language === "ta" ? "கிணறு" : "Well"}</option><option value="other">{language === "si" ? "වෙනත්" : language === "ta" ? "மற்றவை" : "Other"}</option>
+            </select>
+          </label>
+          <label className="block text-xs font-semibold text-stone-700">{t.onboarding.waterReliability}
+            <select aria-label="Water reliability" value={waterReliability ?? ""} onChange={(event) => setWaterReliability((event.target.value || null) as typeof waterReliability)} className="mt-1 w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-sm">
+              <option value="">{t.onboarding.selectReliability}</option><option value="reliable">{t.onboarding.reliable}</option><option value="limited">{t.onboarding.limited}</option><option value="uncertain">{t.onboarding.uncertain}</option>
+            </select>
+          </label>
+          <label className="flex items-start gap-2 text-xs text-stone-600">
+            <input type="checkbox" checked={conditionsConfirmed} onChange={(event) => setConditionsConfirmed(event.target.checked)} className="mt-0.5" />
+            {t.onboarding.confirmConditions}
+          </label>
+        </div>
+
         {/* 4. Pseudonymous Privacy Consent */}
         <div className="rounded-2xl bg-emerald-50/70 p-4 border border-emerald-200/80">
           <label className="flex items-start gap-3 cursor-pointer">
@@ -192,7 +224,7 @@ export function FarmerOnboarding({
       <div className="pt-6">
         <button
           onClick={handleSubmit}
-          disabled={!consent}
+          disabled={!consent || plantingMonth === null || waterSource === null || waterReliability === null || !conditionsConfirmed}
           type="button"
           className="w-full flex items-center justify-center gap-2 rounded-2xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.98] py-4 text-center text-sm font-bold text-white shadow-lg shadow-emerald-700/25 transition"
         >

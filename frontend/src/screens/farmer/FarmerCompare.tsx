@@ -144,6 +144,19 @@ export function FarmerCompare({
                   ))}
                 </tr>
 
+                <tr>
+                  <td className="p-3 font-bold text-stone-500 text-[11px]">Harvest Price Forecast</td>
+                  {crops.map((c) => (
+                    <td key={c.id} className="p-3 font-mono text-stone-800">
+                      {c.priceForecast ? <>
+                        <strong>Rs {c.priceForecast.p50.toFixed(1)}/kg</strong>
+                        <span className="block text-[10px] text-stone-500">P10–P90 {c.priceForecast.p10.toFixed(1)}–{c.priceForecast.p90.toFixed(1)}</span>
+                        {c.forecastLabel && <span className="block text-[10px] text-amber-700">{c.forecastLabel}</span>}
+                      </> : "Price forecast unavailable"}
+                    </td>
+                  ))}
+                </tr>
+
                 {/* Water Need */}
                 <tr>
                   <td className="p-3 font-bold text-stone-500 text-[11px]">

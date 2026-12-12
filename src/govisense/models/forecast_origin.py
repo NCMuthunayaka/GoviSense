@@ -9,6 +9,11 @@ from dataclasses import dataclass
 import pandas as pd
 
 from govisense.data.clean import engineer_features
+from govisense.config import settings
+
+
+PRODUCTION_MAX_FORECAST_MONTHS = 24
+DEMONSTRATION_MAX_FORECAST_MONTHS = 60
 
 
 @dataclass
@@ -19,8 +24,15 @@ class ForecastStep:
 
 
 def forecast_from_origin(history, supply_model, price_model, months):
-    if history.empty or not 1 <= months <= 24:
-        raise ValueError("A nonempty history and a horizon of 1..24 months are required")
+    max_months = (
+        DEMONSTRATION_MAX_FORECAST_MONTHS
+        if settings.allow_stale_forecasts
+        else PRODUCTION_MAX_FORECAST_MONTHS
+    )
+    if history.empty or not 1 <= months <= max_months:
+        raise ValueError(
+            f"A nonempty history and a horizon of 1..{max_months} months are required"
+        )
     history = history.sort_values("date").copy()
     numeric_columns = history.select_dtypes(include="number").columns
     if history["crop"].nunique() != 1:

@@ -328,12 +328,16 @@ def farmer_top3_recommendations(
         forecast_reason = "no_forecast"
         forecast_cutoff = None
         forecast_age = None
+        forecast_label = None
+        projection_mode = None
         forecast_imports = 0.0
         try:
             projection = advisor_projection(model_crop_id, reference_date.isoformat(), d_ver)
             forecast_reason = projection["reason"]
             forecast_cutoff = projection.get("cutoff")
             forecast_age = projection.get("age_days")
+            forecast_label = projection.get("forecast_label")
+            projection_mode = projection.get("projection_mode")
             steps = projection["steps"]
             selected = next((step for step in steps if pd.Timestamp(step.row["date"]).to_period("M") == harvest_date.to_period("M")), None)
             if selected is not None:
@@ -343,7 +347,11 @@ def farmer_top3_recommendations(
                 p10, p50, p90 = price.lower_bound, price.best_forecast, price.upper_bound
                 price_forecast = {"p10_rs_kg": p10, "p50_rs_kg": p50, "p90_rs_kg": p90,
                     "target_month": harvest_date.strftime("%Y-%m"), "interval_kind": "scenario_bounds",
-                    "coverage_guaranteed": False, "served_model": price.served_model}
+                    "coverage_guaranteed": False, "served_model": price.served_model,
+                    "retail_p10_rs_kg": price.retail_band_low,
+                    "retail_p50_rs_kg": price.modeled_retail_price,
+                    "retail_p90_rs_kg": price.retail_band_high,
+                    "forecast_label": forecast_label}
                 profit_range = {"p10_rs_kg": p10, "p90_rs_kg": p90}
                 expected_net_profit_per_acre = {
                     "p10_rs_per_acre": round((req.yield_low_mt_ha * 1000 * (1-loss_pct) * p10 - req.cost_per_ha_rs) * 0.404686, 1),
@@ -354,6 +362,11 @@ def farmer_top3_recommendations(
                 monthly_price_ranges_12m = [{"month": i + 1, "target_month": str(step.row["year_month"]),
                     "p10_rs_kg": step.price.lower_bound, "p50_rs_kg": step.price.best_forecast,
                     "p90_rs_kg": step.price.upper_bound, "interval_kind": "scenario_bounds",
+                    "retail_p10_rs_kg": step.price.retail_band_low,
+                    "retail_p50_rs_kg": step.price.modeled_retail_price,
+                    "retail_p90_rs_kg": step.price.retail_band_high,
+                    "forecast_mode": projection_mode,
+                    "forecast_label": forecast_label,
                     "coverage_guaranteed": False} for i, step in enumerate(
                         [x for x in steps if pd.Timestamp(x.row["date"]) >= planting_date][:12])]
                 forecast_reason = None
@@ -403,7 +416,10 @@ def farmer_top3_recommendations(
             "forecast_unavailable_reason": forecast_reason,
             "model_cutoff": forecast_cutoff,
             "data_age_days": forecast_age,
-            "forecast_assumptions": ["Future weather, planting, yield and imports use persistence scenarios", "Demand and costs use catalog estimates"],
+            "forecast_assumptions": ([forecast_label] if forecast_label else []) +
+                ["Future weather, planting, yield and imports use persistence scenarios", "Demand and costs use catalog estimates"],
+            "forecast_label": forecast_label,
+            "projection_mode": projection_mode,
             "demand_data_quality": "estimated",
             "demand_source": dem_result.source_note,
             "suitability_reasons": scored_crop.reasons,
@@ -445,7 +461,7 @@ def farmer_top3_recommendations(
             "status": "PAUSED" if is_target_full or remaining_target_ha <= 0 or spi_band == "Glut" or not scored_crop.planting_window_fits or fit_score < 60 else "ADVISORY",
             "target_full_warning": target_full_warning,
             "data_available": True,
-            "is_demo": prov_meta["is_demo"],
+            "is_demo": bool(settings.allow_stale_forecasts or prov_meta["is_demo"]),
             "source_type": "rule_based_advisory",
         })
 
@@ -482,7 +498,8 @@ def farmer_top3_recommendations(
         "model_cutoff": model_cutoff,
         "data_age_days": data_age_days,
         "data_quality": "estimated",
-        "is_demo": prov_meta["is_demo"],
+        "is_demo": bool(settings.allow_stale_forecasts or prov_meta["is_demo"]),
+        "demonstration_mode": settings.allow_stale_forecasts,
         "data_available": True,
         "source_type": "rule_based_advisory",
         "licence": "Open Government Data Licence - Sri Lanka (DOA / CBSL / HARTI)",
