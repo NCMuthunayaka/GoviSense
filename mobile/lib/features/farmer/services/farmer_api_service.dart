@@ -45,6 +45,9 @@ class RecommendationBatch {
     this.spiFormula = '',
     this.demandBasis = '',
     this.message,
+    this.recommendationLevel = 'general',
+    this.setupRequired = false,
+    this.missingInputs = const [],
   });
 
   final List<CropItem> crops;
@@ -61,6 +64,9 @@ class RecommendationBatch {
   final String spiFormula;
   final String demandBasis;
   final String? message;
+  final String recommendationLevel;
+  final bool setupRequired;
+  final List<String> missingInputs;
 }
 
 class FarmerApiService {
@@ -68,6 +74,7 @@ class FarmerApiService {
 
   final ApiClient _client;
   RecommendationBatch? lastRecommendationBatch;
+  String? lastProfileSaveError;
 
   Future<List<Map<String, String>>> getSupportedCropCatalog() async {
     final response = await _client.get('/api/farmer/crops');
@@ -110,19 +117,42 @@ class FarmerApiService {
   Future<RecommendationBatch?> getTop3RecommendationsWithMeta(
     FarmerProfile profile,
   ) async {
+    if (!profile.setupComplete) {
+      return const RecommendationBatch(
+        crops: [],
+        dataAvailable: false,
+        setupRequired: true,
+        message: 'Enter and confirm your farm details first. Recommendations will use the details you save.',
+      );
+    }
     try {
       final response = await _client.get(
         '/api/farmer/top3',
         queryParameters: {
           if (profile.farmerId.isNotEmpty) 'farmer_id': profile.farmerId,
           if (profile.district.isNotEmpty) 'district': profile.district,
-          'is_rainfed': profile.isRainfed,
+          if (profile.isRainfed != null) 'is_rainfed': profile.isRainfed,
+          if (profile.waterSource != null) 'water_source': profile.waterSource,
+          if (profile.waterReliability != null)
+            'water_reliability': profile.waterReliability,
+          if (profile.plantingMonth != null)
+            'planting_month': profile.plantingMonth,
+          if (profile.soilType != null) 'soil_type': profile.soilType,
+          'conditions_confirmed': profile.conditionsConfirmed,
           if (profile.landHectares > 0) 'land_ha': profile.landHectares,
-          if (profile.soilPh > 0) 'soil_ph': profile.soilPh,
+          if (profile.soilPh != null) 'soil_ph': profile.soilPh,
         },
       );
       if (response.statusCode != 200 || response.data == null) return null;
       final root = _asMap(response.data);
+      if (!root.containsKey('recommendation_level') ||
+          !root.containsKey('setup_required')) {
+        return const RecommendationBatch(
+          crops: [],
+          dataAvailable: false,
+          message: 'This server has not been updated to use confirmed farm setup. Recommendations are unavailable until the server is updated.',
+        );
+      }
       final dataAvailable = root['data_available'] != false;
       final isDemo = root['is_demo'] == true;
       final items = root['top3'];
@@ -142,6 +172,12 @@ class FarmerApiService {
           spiFormula: root['spi_formula']?.toString() ?? '',
           demandBasis: root['demand_basis']?.toString() ?? '',
           message: root['message']?.toString(),
+          recommendationLevel:
+              root['recommendation_level']?.toString() ?? 'general',
+          setupRequired: root['setup_required'] == true,
+          missingInputs: (root['missing_inputs'] as List? ?? [])
+              .map((e) => e.toString())
+              .toList(),
         );
       }
       if (items is! List) return null;
@@ -164,6 +200,12 @@ class FarmerApiService {
         spiFormula: root['spi_formula']?.toString() ?? '',
         demandBasis: root['demand_basis']?.toString() ?? '',
         message: root['message']?.toString(),
+        recommendationLevel:
+            root['recommendation_level']?.toString() ?? 'general',
+        setupRequired: root['setup_required'] == true,
+        missingInputs: (root['missing_inputs'] as List? ?? [])
+            .map((e) => e.toString())
+            .toList(),
       );
     } catch (error) {
       debugPrint('Recommendations API failed: $error');
@@ -373,6 +415,11 @@ class FarmerApiService {
     final p10 = _number(p10Raw);
     final p90 = _number(p90Raw);
     final score = _number(json['fit_score']);
+    final fitLabel = json['suitability_score_available'] == false
+        ? 'Fit not assessed'
+        : json['recommendation_level'] == 'preliminary'
+        ? '${score.round()}% partial fit'
+        : '${score.round()}% Fit';
     final water = _number(json['water_need_mm_season']);
     final duration = _number(json['growing_duration_days']);
     final name = json['crop_name']?.toString() ?? id;
@@ -425,12 +472,12 @@ class FarmerApiService {
       harvestWindowSi: json['harvest_period']?.toString() ?? '',
       harvestWindowTa: json['harvest_period']?.toString() ?? '',
       maturityDays: duration.round(),
-      fitBadgeEn: '${score.round()}% Fit',
-      fitBadgeSi: '${score.round()}% Fit',
-      fitBadgeTa: '${score.round()}% Fit',
-      fieldTipEn: reason ?? '',
-      fieldTipSi: reason ?? '',
-      fieldTipTa: reason ?? '',
+      fitBadgeEn: fitLabel,
+      fitBadgeSi: fitLabel,
+      fitBadgeTa: fitLabel,
+      fieldTipEn: '${json['message'] ?? ''} ${reason ?? ''}'.trim(),
+      fieldTipSi: '${json['message'] ?? ''} ${reason ?? ''}'.trim(),
+      fieldTipTa: '${json['message'] ?? ''} ${reason ?? ''}'.trim(),
       expectedYieldEn: _yield(json['expected_yield_mt_ha']),
       expectedYieldSi: _yield(json['expected_yield_mt_ha']),
       expectedYieldTa: _yield(json['expected_yield_mt_ha']),
@@ -491,27 +538,47 @@ class FarmerApiService {
     bool consentGiven = true,
     String language = 'si',
   }) async {
-    if (profile.farmerId.isEmpty) return false;
+    lastProfileSaveError = null;
+    if (profile.farmerId.isEmpty ||
+        profile.district.isEmpty ||
+        profile.landHectares <= 0 ||
+        profile.isRainfed == null) {
+      return false;
+    }
     try {
       final res = await _client.post(
         '/api/farmer/profile',
         data: {
           'pseudonymous_id': profile.farmerId,
-          'district': profile.district.isNotEmpty
-              ? profile.district
-              : 'Anuradhapura',
+          'district': profile.district,
           if (profile.division.isNotEmpty)
             'divisional_secretariat': profile.division,
-          'total_land_ha': profile.landHectares > 0
-              ? profile.landHectares
-              : 0.4,
-          'irrigation_type': profile.isRainfed ? 'rainfed' : 'irrigated',
+          'total_land_ha': profile.landHectares,
+          'irrigation_type': profile.isRainfed == true
+              ? 'rainfed'
+              : 'irrigated',
           'soil_ph': profile.soilPh,
+          'soil_type': profile.soilType,
+          'water_source': profile.waterSource,
+          'water_reliability': profile.waterReliability,
+          'planting_month': profile.plantingMonth,
+          'conditions_confirmed': profile.conditionsConfirmed,
           'consent_given': consentGiven,
           'language': language,
         },
       );
-      return res.statusCode == 200 || res.statusCode == 201;
+      if (res.statusCode != 200 && res.statusCode != 201) return false;
+      final saved = _asMap(res.data)['profile'];
+      if (profile.conditionsConfirmed &&
+          (saved is! Map ||
+              saved['conditions_confirmed'] != true ||
+              saved['water_source'] != profile.waterSource ||
+              saved['water_reliability'] != profile.waterReliability ||
+              saved['planting_month'] != profile.plantingMonth)) {
+        lastProfileSaveError = 'The server did not confirm your farm details. Update the backend before generating recommendations.';
+        return false;
+      }
+      return true;
     } catch (_) {
       return false;
     }

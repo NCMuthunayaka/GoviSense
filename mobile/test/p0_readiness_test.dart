@@ -13,9 +13,14 @@ import 'package:mobile/features/farmer/data/farmer_repository.dart';
 import 'package:mobile/features/farmer/models/farmer_profile.dart';
 import 'package:mobile/features/farmer/services/farmer_api_service.dart';
 
-String _makeJwt({required int expOffsetSeconds, String sub = 'farmer@test.lk'}) {
+String _makeJwt({
+  required int expOffsetSeconds,
+  String sub = 'farmer@test.lk',
+}) {
   final exp = DateTime.now().millisecondsSinceEpoch ~/ 1000 + expOffsetSeconds;
-  final payload = base64Url.encode(utf8.encode(jsonEncode({'sub': sub, 'exp': exp})));
+  final payload = base64Url.encode(
+    utf8.encode(jsonEncode({'sub': sub, 'exp': exp})),
+  );
   return 'hdr.$payload.sig';
 }
 
@@ -64,7 +69,11 @@ void main() {
           } else if (options.path.endsWith('/logout')) {
             loggedOutRefresh = options.data?['refresh_token']?.toString();
             handler.resolve(
-              Response(requestOptions: options, statusCode: 200, data: {'status': 'LOGGED_OUT'}),
+              Response(
+                requestOptions: options,
+                statusCode: 200,
+                data: {'status': 'LOGGED_OUT'},
+              ),
             );
           } else if (options.path.endsWith('/me')) {
             handler.resolve(
@@ -81,7 +90,9 @@ void main() {
               ),
             );
           } else {
-            handler.resolve(Response(requestOptions: options, statusCode: 200, data: {}));
+            handler.resolve(
+              Response(requestOptions: options, statusCode: 200, data: {}),
+            );
           }
         },
       ),
@@ -100,7 +111,10 @@ void main() {
     final expectedRevoke = auth.refreshToken;
     await auth.logout();
     expect(loggedOutRefresh, expectedRevoke);
-    expect(await const FlutterSecureStorage().read(key: 'refresh_token'), isNull);
+    expect(
+      await const FlutterSecureStorage().read(key: 'refresh_token'),
+      isNull,
+    );
     expect(auth.authenticated, isFalse);
     auth.dispose();
   });
@@ -184,7 +198,9 @@ void main() {
               ),
             );
           } else {
-            handler.resolve(Response(requestOptions: options, statusCode: 200, data: {}));
+            handler.resolve(
+              Response(requestOptions: options, statusCode: 200, data: {}),
+            );
           }
         },
       ),
@@ -263,9 +279,13 @@ void main() {
                 'model_version': 'LightGBM-v2.1',
                 'data_version': 'abc123',
                 'licence': 'Open Government Data Licence - Sri Lanka',
-                'spi_formula': 'SPI = (Forecast Supply + Imports) / Projected Demand',
+                'spi_formula':
+                    'SPI = (Forecast Supply + Imports) / Projected Demand',
                 'data_available': false,
-                'message': 'Recommendations stopped: verified data unavailable.',
+                'message':
+                    'Recommendations stopped: verified data unavailable.',
+                'recommendation_level': 'preliminary',
+                'setup_required': false,
                 'top3': [],
               },
             ),
@@ -277,6 +297,10 @@ void main() {
     final batch = await service.getTop3RecommendationsWithMeta(
       const FarmerProfile(
         farmerId: 'LK-FM-01',
+        waterSource: 'well',
+        waterReliability: 'reliable',
+        plantingMonth: 11,
+        conditionsConfirmed: true,
         name: 'Kamal',
         district: 'Anuradhapura',
         division: '',
@@ -291,22 +315,29 @@ void main() {
     expect(batch.licence, contains('Sri Lanka'));
   });
 
-  test('MonitoringService redacts sensitive tokens and respects opt-out consent', () async {
-    await MonitoringService.instance.init();
-    await MonitoringService.instance.setConsent(true);
-    await MonitoringService.instance.recordCrash('Auth failure Bearer secret.jwt.token');
-    expect(MonitoringService.instance.recentEvents, isNotEmpty);
-    expect(
-      MonitoringService.instance.recentEvents.first.message,
-      isNot(contains('secret.jwt.token')),
-    );
-    await MonitoringService.instance.setConsent(false);
-    expect(MonitoringService.instance.recentEvents, isEmpty);
-  });
+  test(
+    'MonitoringService redacts sensitive tokens and respects opt-out consent',
+    () async {
+      await MonitoringService.instance.init();
+      await MonitoringService.instance.setConsent(true);
+      await MonitoringService.instance.recordCrash(
+        'Auth failure Bearer secret.jwt.token',
+      );
+      expect(MonitoringService.instance.recentEvents, isNotEmpty);
+      expect(
+        MonitoringService.instance.recentEvents.first.message,
+        isNot(contains('secret.jwt.token')),
+      );
+      await MonitoringService.instance.setConsent(false);
+      expect(MonitoringService.instance.recentEvents, isEmpty);
+    },
+  );
 
   test('NotificationService parses deep link and persists notification preferences', () async {
     final svc = NotificationService();
-    svc.handleDeepLinkUri(Uri.parse('https://app.govisense.lk/alerts?id=ALT-001'));
+    svc.handleDeepLinkUri(
+      Uri.parse('https://app.govisense.lk/alerts?id=ALT-001'),
+    );
     expect(svc.pendingDeepLinkAlertId, 'ALT-001');
     expect(svc.consumeDeepLinkAlertId(), 'ALT-001');
     expect(svc.consumeDeepLinkAlertId(), '');

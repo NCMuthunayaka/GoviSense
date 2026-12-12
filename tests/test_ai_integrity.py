@@ -87,7 +87,10 @@ def advisor(monkeypatch):
 
 
 def test_recommendations_respect_total_land_and_missing_evidence(advisor):
-    result = advisor.farmer_top3_recommendations(as_of=date(2026, 11, 10), land_ha=1.0)
+    result = advisor.farmer_top3_recommendations(as_of=date(2026, 11, 10), land_ha=1.0,
+        district="Anuradhapura", planting_month=11, water_source="canal_tank",
+        water_reliability="reliable", conditions_confirmed=True, soil_ph=6.5)
+    assert result["top3"]
     assert sum(c["allocated_ha"] for c in result["top3"]) <= 1.0
     assert result["season"] == "Maha 2026/2027"
     for crop in result["top3"]:
@@ -107,8 +110,127 @@ def test_recommendations_respect_total_land_and_missing_evidence(advisor):
 def test_target_full_crop_does_not_displace_eligible_candidates(advisor, monkeypatch):
     monkeypatch.setattr(advisor.report_store, "get_total_reported_area",
         lambda crop, *args, **kwargs: 1e9 if crop == "brinjal" else 0.0)
-    result = advisor.farmer_top3_recommendations(as_of=date(2026, 11, 10), land_ha=1.0)
+    result = advisor.farmer_top3_recommendations(as_of=date(2026, 11, 10), land_ha=1.0,
+        district="Anuradhapura", planting_month=11, water_source="canal_tank",
+        water_reliability="reliable", conditions_confirmed=True, soil_ph=6.5)
+    assert result["top3"]
     assert all(c["crop_id"] != "brinjal" for c in result["top3"])
+
+
+def test_no_details_returns_catalog_not_personalised_recommendations(advisor, monkeypatch):
+    def must_not_rank(*args):
+        pytest.fail("An incomplete profile must never enter farm scoring")
+    monkeypatch.setattr(advisor.suitability_scorer, "rank_crops", must_not_rank)
+    result = advisor.farmer_top3_recommendations()
+    assert result["recommendation_level"] == "general"
+    assert result["setup_required"] is True
+    assert result["top3"] == []
+    assert result["general_suggestions"]
+    assert set(result["missing_inputs"]) == {"district", "land_ha", "planting_month",
+        "water_source", "water_reliability", "conditions_confirmed"}
+
+
+def test_legacy_defaults_do_not_bypass_confirmation(advisor):
+    result = advisor.farmer_top3_recommendations(district="Anuradhapura", land_ha=1,
+        soil_ph=6.5, is_rainfed=False, current_month=11)
+    assert result["setup_required"]
+    assert not result["top3"]
+
+
+def test_unknown_soil_and_weather_are_excluded(advisor):
+    result = advisor.farmer_top3_recommendations(district="Matale", land_ha=1,
+        planting_month=11, water_source="rainfall", water_reliability="uncertain",
+        conditions_confirmed=True)
+    assert result["recommendation_level"] == "preliminary"
+    assert "Soil suitability not verified" in result["message"]
+    assert {"soil_ph", "annual_rainfall_mm", "avg_temp_c", "zone"} <= set(result["missing_inputs"])
+    assert result["top3"]
+    for crop in result["top3"]:
+        assert crop["assumed_inputs"] == []
+        assert crop["confidence_badge"] == "low"
+        assert crop["fit_score"] == 0
+        assert crop["allocated_ha"] == 0
+        assert not any("pH=6.5" in r or "temp=28" in r for r in crop["suitability_reasons"])
+
+
+def test_supplied_conditions_enable_personalisation(advisor):
+    result = advisor.farmer_top3_recommendations(district="Matale", land_ha=1,
+        planting_month=11, water_source="well", water_reliability="reliable",
+        conditions_confirmed=True, soil_ph=6.8, annual_rainfall_mm=900,
+        water_mm_available=500, avg_temp_c=26, zone="intermediate")
+    assert result["recommendation_level"] == "personalised"
+    assert result["missing_inputs"] == []
+    assert result["input_sources"]["soil_ph"] == "supplied_measurement"
+
+
+def test_http_cannot_bypass_setup_and_rejects_invalid_measurements(advisor):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    app = FastAPI()
+    app.include_router(advisor.router)
+    app.dependency_overrides[advisor.require_farmer] = lambda: {"pseudonymous_id": "test"}
+    app.dependency_overrides[advisor.get_optional_current_user] = lambda: None
+    app.dependency_overrides[advisor.get_db] = lambda: None
+    with TestClient(app) as client:
+        response = client.get("/api/farmer/top3", params={"soil_ph": 6.5, "is_rainfed": False})
+        assert response.status_code == 200
+        assert response.json()["setup_required"]
+        assert not response.json()["top3"]
+        assert client.get("/api/farmer/top3", params={"soil_ph": 15}).status_code == 422
+        assert client.get("/api/farmer/top3", params={"land_ha": 0}).status_code == 422
+        assert client.get("/api/farmer/top3", params={"planting_month": 13}).status_code == 422
+
+
+def test_profile_update_preserves_unknown_ph_and_confirmation(advisor, monkeypatch):
+    existing = SimpleNamespace()
+    existing.to_dict = lambda: {"soil_ph": existing.soil_ph, **existing.farm_conditions}
+    class Query:
+        def __init__(self, result):
+            self.result = result
+        def filter(self, *args):
+            return self
+        def first(self):
+            return self.result
+    class Database:
+        committed = False
+        def query(self, model):
+            return Query(SimpleNamespace(district_id=2) if model is advisor.DistrictModel else existing)
+        def commit(self):
+            self.committed = True
+    db = Database()
+    monkeypatch.setattr(advisor, "resolve_division_id", lambda *args: None)
+    payload = advisor.FarmerProfileCreateOrUpdate(pseudonymous_id="test", district="Matale",
+        total_land_ha=1, irrigation_type="irrigated", soil_ph=None,
+        water_source="well", water_reliability="limited", planting_month=11,
+        conditions_confirmed=True)
+    result = advisor.upsert_farmer_profile(payload, db=db, current_user={})
+    assert db.committed
+    assert result["profile"]["soil_ph"] is None
+    assert result["profile"]["conditions_confirmed"] is True
+    assert result["profile"]["water_reliability"] == "limited"
+    assert existing.irrigation_code == "agro_well"
+
+
+def test_profile_cannot_confirm_incomplete_setup(advisor):
+    from fastapi import HTTPException
+    payload = advisor.FarmerProfileCreateOrUpdate(pseudonymous_id="test", district="Matale",
+        total_land_ha=1, irrigation_type="rainfed", conditions_confirmed=True)
+    with pytest.raises(HTTPException) as error:
+        advisor.upsert_farmer_profile(payload, db=None, current_user={})
+    assert error.value.status_code == 422
+
+
+def test_entered_farm_details_are_passed_to_the_scorer(advisor, monkeypatch):
+    inputs = []
+    monkeypatch.setattr(advisor.suitability_scorer, "rank_crops", lambda conditions: inputs.append(conditions) or [])
+    advisor.farmer_top3_recommendations(district="Matale", land_ha=2.5,
+        planting_month=3, water_source="rainfall", water_reliability="limited",
+        conditions_confirmed=True, soil_ph=5.4)
+    assert inputs[0]["soil_ph"] == 5.4
+    assert inputs[0]["is_rainfed"] is True
+    assert inputs[0]["district"] == "Matale"
+    assert inputs[0]["current_month"] == 3
+    assert inputs[0]["total_land_ha"] == 2.5
 
 
 def test_historical_projection_discards_later_data_and_stale_inputs(monkeypatch):

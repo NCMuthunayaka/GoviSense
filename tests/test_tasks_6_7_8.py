@@ -149,7 +149,7 @@ def test_simulate_scenario_provenance_flags(client, officer_token):
 def test_farmer_top3_provenance_flags(client, farmer_token):
     """Verifies provenance flags on GET /api/farmer/top3."""
     res = client.get(
-        "/api/farmer/top3?farmer_id=LK-NC-001&season=Maha&land_ha=2.5",
+        "/api/farmer/top3?farmer_id=LK-NC-001&season=Maha&land_ha=2.5&district=Anuradhapura&planting_month=11&water_source=canal_tank&water_reliability=reliable&conditions_confirmed=true",
         headers={"Authorization": f"Bearer {farmer_token}"},
     )
     assert res.status_code == 200

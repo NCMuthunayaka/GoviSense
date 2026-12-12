@@ -83,7 +83,7 @@ def test_offline_vs_online_provenance_contract_for_recommendations():
     headers = {"Authorization": f"Bearer {token}"}
 
     res = client.get(
-        "/api/farmer/top3?farmer_id=LK-NC-001&season=Maha&land_ha=2.5",
+        "/api/farmer/top3?farmer_id=LK-NC-001&season=Maha&land_ha=2.5&district=Anuradhapura&planting_month=11&water_source=canal_tank&water_reliability=reliable&conditions_confirmed=true",
         headers=headers,
     )
     assert res.status_code == 200

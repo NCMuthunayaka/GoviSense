@@ -104,6 +104,8 @@ def test_decision_history_with_model_and_data_versions():
 
 def test_farmer_top3_endpoint():
     res = farmer_top3(
+        district="Anuradhapura", water_source="canal_tank",
+        water_reliability="reliable", conditions_confirmed=True,
         farmer_id="LK-NC-001",
         season="Maha",
         land_ha=2.5,

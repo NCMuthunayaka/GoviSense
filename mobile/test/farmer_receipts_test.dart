@@ -233,6 +233,8 @@ void main() {
     'top3 recommendations preserve distinct crops returned by suitability API',
     () async {
       body = {
+        'recommendation_level': 'personalised',
+        'setup_required': false,
         'top3': [
           {
             'crop_id': 'brinjal',
@@ -247,7 +249,10 @@ void main() {
             'planting_window': 'Month 9–11',
             'harvest_period': 'Month 2 (approx)',
             'spi_band_at_harvest': 'Unknown',
-            'suitability_reasons': ['Water score: 100/100', 'Temp score: 100/100'],
+            'suitability_reasons': [
+              'Water score: 100/100',
+              'Temp score: 100/100',
+            ],
           },
           {
             'crop_id': 'tomato',
@@ -266,13 +271,22 @@ void main() {
           },
         ],
       };
-      final crops = await service.getTop3Recommendations(repository.profile);
+      final crops = await service.getTop3Recommendations(
+        repository.profile.copyWith(
+          district: 'Matale',
+          totalLandAcres: 1,
+          plantingMonth: 11,
+          waterSource: 'well',
+          waterReliability: 'reliable',
+          conditionsConfirmed: true,
+        ),
+      );
       expect(crops, isNotNull);
       expect(crops!.map((c) => c.id).toList(), ['brinjal', 'tomato']);
-      expect(
-        crops.map((c) => c.nameEn).toList(),
-        ['Brinjal (Eggplant)', 'Tomato'],
-      );
+      expect(crops.map((c) => c.nameEn).toList(), [
+        'Brinjal (Eggplant)',
+        'Tomato',
+      ]);
       expect(crops.map((c) => c.nameSi).toList(), ['වම්බටු', 'තක්කාලි']);
       expect(crops[0].cultivationCostEn, 'Rs 32375 / acre');
       expect(crops[1].cultivationCostEn, 'Rs 101172 / acre');

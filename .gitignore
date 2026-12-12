@@ -26,6 +26,7 @@ frontend/dist/
 !data/database/migrations/
 data/database/migrations/*
 !data/database/migrations/20261211_password_reset_otp.sql
+!data/database/migrations/20261212_farmer_conditions.sql
 govisense_pgdata/
 
 # Local Flutter SDK path alias (Windows native asset tooling)

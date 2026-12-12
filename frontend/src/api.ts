@@ -155,21 +155,21 @@ export async function fetchFarmerTop3(params: {
   water_source?: string
   soil_ph?: number
   month?: number
+  water_reliability?: "reliable" | "limited" | "uncertain"
+  conditions_confirmed?: boolean
 }) {
-  const isRainfed = params.water_source === "rainfed"
-  const land = params.land_ha || 1.0
-  const month = params.month ?? new Date().getMonth() + 1
-  const ph = params.soil_ph || 6.5
   const fid = serverId(params.farmer_id)
 
   try {
     const url = apiUrl("/api/farmer/top3")
     if (fid) url.searchParams.set("farmer_id", fid)
-    url.searchParams.set("land_ha", String(land))
-    url.searchParams.set("current_month", String(month))
-    url.searchParams.set("is_rainfed", String(isRainfed))
-    url.searchParams.set("soil_ph", String(ph))
-    url.searchParams.set("zone", "dry")
+    if (params.district) url.searchParams.set("district", params.district)
+    if (params.land_ha !== undefined) url.searchParams.set("land_ha", String(params.land_ha))
+    if (params.month !== undefined) url.searchParams.set("planting_month", String(params.month))
+    if (params.water_source) url.searchParams.set("water_source", params.water_source === "rainfed" ? "rainfall" : params.water_source)
+    if (params.soil_ph !== undefined) url.searchParams.set("soil_ph", String(params.soil_ph))
+    if (params.water_reliability) url.searchParams.set("water_reliability", params.water_reliability)
+    url.searchParams.set("conditions_confirmed", String(params.conditions_confirmed === true))
 
     const res = await fetch(url.toString(), { headers: getAuthHeaders() })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)

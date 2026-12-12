@@ -67,7 +67,8 @@ def test_gap_contract_and_alias():
 
 
 def test_farmer_top3_contract_and_rule7():
-    data = farmer_top3(farmer_id="LK-AP-001", land_ha=2.5)
+    data = farmer_top3(farmer_id="LK-AP-001", land_ha=2.5, district="Anuradhapura",
+        planting_month=11, water_source="canal_tank", water_reliability="reliable", conditions_confirmed=True)
     assert data["farmer_id"] == "LK-AP-001"
     assert "run_id" in data
     assert "data_version" in data

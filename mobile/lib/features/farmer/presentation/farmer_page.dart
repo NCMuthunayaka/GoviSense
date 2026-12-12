@@ -1,3 +1,4 @@
+import 'widgets/farm_setup_form.dart';
 import '../../../core/localization/app_locale.dart';
 import '../../../core/localization/localized_text.dart';
 import '../../../core/notifications/notification_service.dart';
@@ -58,13 +59,6 @@ class _FarmerPageState extends State<FarmerPage> {
   String _selectedSaleChannel = 'Dambulla DEC';
   bool _consentGiven = true;
 
-  // Farm Parcel Calibration state (from farmer_app)
-  late double _profileLandAcres;
-  late bool _profileIsRainfed;
-  late double _profileSoilPh;
-  late String _profileDistrict;
-  late bool _profileConsentGiven;
-
   // Alerts filter
   String _alertsFilter = 'all';
 
@@ -73,16 +67,6 @@ class _FarmerPageState extends State<FarmerPage> {
   @override
   void initState() {
     super.initState();
-    _profileLandAcres = _repo.profile.totalLandAcres;
-    _profileIsRainfed = _repo.profile.isRainfed;
-    _profileSoilPh =
-        (_repo.profile.soilPh >= 5.0 && _repo.profile.soilPh <= 8.0)
-        ? _repo.profile.soilPh
-        : 6.5;
-    _profileDistrict = _repo.profile.district.isNotEmpty
-        ? _repo.profile.district
-        : 'Anuradhapura';
-    _profileConsentGiven = _repo.profileConsentGiven;
     _repo.addListener(_onRepoUpdated);
     NotificationService.instance.addListener(_handleNotificationDeepLink);
     _repo.restoreOfflineState();
@@ -138,12 +122,6 @@ class _FarmerPageState extends State<FarmerPage> {
 
   void _onRepoUpdated() {
     if (mounted) {
-      if (_profileSoilPh < 5.0 || _profileSoilPh > 8.0) {
-        _profileSoilPh =
-            (_repo.profile.soilPh >= 5.0 && _repo.profile.soilPh <= 8.0)
-            ? _repo.profile.soilPh
-            : 6.5;
-      }
       if (_repo.crops.isNotEmpty &&
           !_repo.crops.any((c) => c.id == _selectedCropId) &&
           !_repo.supportedCrops.any(
@@ -160,10 +138,6 @@ class _FarmerPageState extends State<FarmerPage> {
           orElse: () => current,
         );
       }
-      if (_repo.profile.district.isNotEmpty) {
-        _profileDistrict = _repo.profile.district;
-      }
-      _profileConsentGiven = _repo.profileConsentGiven;
       setState(() {});
     }
   }
@@ -267,7 +241,7 @@ class _FarmerPageState extends State<FarmerPage> {
                   Text(
                     _repo.profile.district.isNotEmpty
                         ? '${_repo.profile.district} District'
-                        : 'Anuradhapura District',
+                        : 'Farm location not set',
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       fontSize: 11,
@@ -390,6 +364,7 @@ class _FarmerPageState extends State<FarmerPage> {
   // TAB 0: HOME
   // -------------------------------------------------------------
   Widget _buildHomeTab() {
+    if (!_repo.profile.setupComplete) return _buildSetupFirst();
     final crops = _repo.crops;
 
     return ListView(
@@ -822,12 +797,26 @@ class _FarmerPageState extends State<FarmerPage> {
         ],
         const SizedBox(height: 8),
 
+        _buildRecommendationNotice(),
+        if (!_repo.profile.setupComplete && _repo.supportedCrops.isNotEmpty)
+          ExpansionTile(
+            title: const Text('General crop catalogue'),
+            subtitle: const Text(
+              'Crop options only; suitability for your farm is not assessed.',
+            ),
+            children: _repo.supportedCrops
+                .map(
+                  (c) =>
+                      ListTile(title: Text(c['name_en'] ?? c['crop_id'] ?? '')),
+                )
+                .toList(),
+          ),
         // Top 3 Crop Snippets
         if (crops.isEmpty)
-          const Padding(
+          Padding(
             padding: EdgeInsets.symmetric(vertical: 16),
             child: Text(
-              'Live recommendations are unavailable. Connect to the GoviSense server and try again.',
+              _repo.recommendationMeta?.message ?? 'Live recommendations are unavailable. Connect to the GoviSense server and try again.',
             ),
           )
         else
@@ -1070,11 +1059,13 @@ class _FarmerPageState extends State<FarmerPage> {
   // TAB 1: COMPARE
   // -------------------------------------------------------------
   Widget _buildCompareTab() {
+    if (!_repo.profile.setupComplete) return _buildSetupFirst();
     final crops = _repo.crops;
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
       children: [
+        _buildRecommendationNotice(),
         Wrap(
           runSpacing: 8,
           spacing: 8,
@@ -1343,8 +1334,9 @@ class _FarmerPageState extends State<FarmerPage> {
             children: [
               const Icon(Icons.cloud_off_rounded, size: 48),
               const SizedBox(height: 12),
-              const Text(
-                'Live recommendations are unavailable.',
+              Text(
+                _repo.recommendationMeta?.message ??
+                    'Live recommendations are unavailable.',
                 textAlign: TextAlign.center,
               ),
               const SizedBox(height: 12),
@@ -2950,6 +2942,73 @@ class _FarmerPageState extends State<FarmerPage> {
   // -------------------------------------------------------------
   // TAB 4: PROFILE & GOVIJANA CARD
   // -------------------------------------------------------------
+  Widget _buildSetupFirst() {
+    if (_repo.isLoadingApi) {
+      return const Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            CircularProgressIndicator(),
+            SizedBox(height: 12),
+            Text('Loading your saved farm details…'),
+          ],
+        ),
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        const Text(
+          'Tell us about your farm first',
+          style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          '1. Enter farm details   2. Confirm and save   3. View recommendations',
+        ),
+        const SizedBox(height: 12),
+        FarmSetupForm(repository: _repo),
+      ],
+    );
+  }
+
+  Widget _buildRecommendationNotice() {
+    final meta = _repo.recommendationMeta;
+    final needsSetup =
+        !_repo.profile.setupComplete || meta?.setupRequired == true;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              needsSetup
+                  ? 'Complete your farm setup'
+                  : meta?.recommendationLevel == 'personalised'
+                  ? 'Personalised recommendations'
+                  : 'Preliminary recommendations',
+              style: const TextStyle(fontWeight: FontWeight.bold),
+            ),
+            Text(
+              meta?.message ?? 'Add and confirm your farm details before receiving recommendations.',
+            ),
+            if (meta != null && meta.missingInputs.isNotEmpty && !needsSetup)
+              Text(
+                'Not verified: ${meta.missingInputs.map((s) => s.replaceAll('_', ' ')).join(', ')}',
+              ),
+            TextButton(
+              onPressed: () => setState(() => _selectedIndex = 4),
+              child: Text(
+                needsSetup ? 'Complete farm setup' : 'Edit farm details',
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildProfileTab() {
     final profile = _repo.profile;
 
@@ -3034,310 +3093,7 @@ class _FarmerPageState extends State<FarmerPage> {
         ),
         const SizedBox(height: 14),
 
-        // Interactive Parcel Calibration Card (from farmer_app)
-        Container(
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(color: AppTheme.cardBorder),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.04),
-                blurRadius: 10,
-                offset: const Offset(0, 3),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: AppTheme.primaryTint,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(
-                      Icons.tune_rounded,
-                      color: AppTheme.primary,
-                      size: 18,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  const Expanded(
-                    child: LocalizedText(
-                      'Farm Parcel Calibration',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                        color: AppTheme.ink,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 6),
-              const LocalizedText(
-                'Adjust your soil and irrigation conditions to recalibrate the Top-3 AI recommendations.',
-                style: TextStyle(fontSize: 11, color: AppTheme.neutral600),
-              ),
-              const SizedBox(height: 14),
-              // Land Area Chips
-              const LocalizedText(
-                'Cultivated Land Area (Acres)',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 6),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [0.5, 1.0, 1.5, 2.0, 3.0].map((acres) {
-                    final isSelected = _profileLandAcres == acres;
-                    return Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: ChoiceChip(
-                        label: LocalizedText('$acres'),
-                        selected: isSelected,
-                        onSelected: (val) =>
-                            setState(() => _profileLandAcres = acres),
-                        selectedColor: AppTheme.primary,
-                        labelStyle: TextStyle(
-                          color: isSelected ? Colors.white : AppTheme.ink,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 11,
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ),
-              const SizedBox(height: 14),
-              // Irrigation Toggle
-              const LocalizedText(
-                'Irrigation Regime',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        backgroundColor: !_profileIsRainfed
-                            ? AppTheme.primaryTint
-                            : Colors.white,
-                        side: BorderSide(
-                          color: !_profileIsRainfed
-                              ? AppTheme.primary
-                              : AppTheme.cardBorder,
-                        ),
-                      ),
-                      onPressed: () =>
-                          setState(() => _profileIsRainfed = false),
-                      icon: Icon(
-                        Icons.water_drop,
-                        size: 16,
-                        color: !_profileIsRainfed
-                            ? AppTheme.primary
-                            : AppTheme.neutral600,
-                      ),
-                      label: LocalizedText(
-                        'Canal / Tank',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: !_profileIsRainfed
-                              ? AppTheme.primary
-                              : AppTheme.ink,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        backgroundColor: _profileIsRainfed
-                            ? AppTheme.primaryTint
-                            : Colors.white,
-                        side: BorderSide(
-                          color: _profileIsRainfed
-                              ? AppTheme.primary
-                              : AppTheme.cardBorder,
-                        ),
-                      ),
-                      onPressed: () => setState(() => _profileIsRainfed = true),
-                      icon: Icon(
-                        Icons.cloudy_snowing,
-                        size: 16,
-                        color: _profileIsRainfed
-                            ? AppTheme.primary
-                            : AppTheme.neutral600,
-                      ),
-                      label: LocalizedText(
-                        'Rainfed',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: _profileIsRainfed
-                              ? AppTheme.primary
-                              : AppTheme.ink,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              // Soil pH Slider
-              Wrap(
-                runSpacing: 8,
-                spacing: 8,
-                alignment: WrapAlignment.spaceBetween,
-                children: [
-                  const LocalizedText(
-                    'Soil pH Level',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                  ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppTheme.primaryTint,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: LocalizedText(
-                      '${_profileSoilPh.clamp(5.0, 8.0).toStringAsFixed(1)} pH',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: AppTheme.primary,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              Slider(
-                value: _profileSoilPh.clamp(5.0, 8.0),
-                min: 5.0,
-                max: 8.0,
-                divisions: 30,
-                activeColor: AppTheme.primary,
-                label: _profileSoilPh.clamp(5.0, 8.0).toStringAsFixed(1),
-                onChanged: (val) =>
-                    setState(() => _profileSoilPh = val.clamp(5.0, 8.0)),
-              ),
-              const SizedBox(height: 8),
-              DropdownButtonFormField<String>(
-                initialValue:
-                    const [
-                      'Anuradhapura',
-                      'Matale',
-                      'Polonnaruwa',
-                      'Kurunegala',
-                      'Puttalam',
-                      'Vavuniya',
-                      'Jaffna',
-                      'Ampara',
-                      'Badulla',
-                      'Monaragala',
-                      'Hambantota',
-                      'Kandy',
-                    ].contains(_profileDistrict)
-                    ? _profileDistrict
-                    : 'Anuradhapura',
-                decoration: const InputDecoration(
-                  labelText: 'District',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-                items:
-                    const [
-                          'Anuradhapura',
-                          'Matale',
-                          'Polonnaruwa',
-                          'Kurunegala',
-                          'Puttalam',
-                          'Vavuniya',
-                          'Jaffna',
-                          'Ampara',
-                          'Badulla',
-                          'Monaragala',
-                          'Hambantota',
-                          'Kandy',
-                        ]
-                        .map((d) => DropdownMenuItem(value: d, child: Text(d)))
-                        .toList(),
-                onChanged: (val) {
-                  if (val != null) setState(() => _profileDistrict = val);
-                },
-              ),
-              const SizedBox(height: 8),
-              Material(
-                type: MaterialType.transparency,
-                child: SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: const Text(
-                    'Data-Sharing Consent (District Supply Aggregation)',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                  ),
-                  value: _profileConsentGiven,
-                  onChanged: (v) => setState(() => _profileConsentGiven = v),
-                ),
-              ),
-              const SizedBox(height: 8),
-              // Recalibrate Button
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  minimumSize: const Size.fromHeight(48),
-                  backgroundColor: AppTheme.primary,
-                  foregroundColor: Colors.white,
-                ),
-                onPressed: _repo.isLoadingApi
-                    ? null
-                    : () async {
-                        await _repo.updateProfile(
-                          totalLandAcres: _profileLandAcres,
-                          isRainfed: _profileIsRainfed,
-                          soilPh: _profileSoilPh,
-                          district: _profileDistrict,
-                          consentGiven: _profileConsentGiven,
-                          language: _language.name,
-                        );
-                        if (mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: LocalizedText(
-                                'Recommendations recalibrated for updated parcel parameters!',
-                              ),
-                              backgroundColor: AppTheme.primary,
-                            ),
-                          );
-                        }
-                      },
-                icon: _repo.isLoadingApi
-                    ? const SizedBox(
-                        height: 14,
-                        width: 14,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Icon(Icons.auto_awesome, size: 16),
-                label: LocalizedText(
-                  AppTranslations.t(_language, 'recalibrateCta'),
-                ),
-              ),
-            ],
-          ),
-        ),
+        FarmSetupForm(repository: _repo),
         const SizedBox(height: 12),
         SizedBox(
           width: double.infinity,

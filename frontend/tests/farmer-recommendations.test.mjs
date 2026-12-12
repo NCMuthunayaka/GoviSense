@@ -22,6 +22,11 @@ test("missing forecasts stay missing and zero suitability is preserved", () => {
   assert.equal(crop.name.si, "Tomato")
 })
 
+test("unknown suitability is distinct from a zero score and partial fit is labelled", () => {
+  assert.equal(map({ crop_id: "tomato", fit_score: 0, suitability_score_available: false }, 1).fitBadge.en, "Fit not assessed")
+  assert.match(map({ crop_id: "tomato", fit_score: 100, recommendation_level: "preliminary" }, 1).fitBadge.en, /partial fit/)
+})
+
 test("margin uses backend per-acre costs, preserving losses", () => {
   const crop = map({ crop_id: "big_onion", status: "PAUSED", allocated_ha: 0,
     expected_net_profit_per_acre: { p10_rs_per_acre: -2500, p90_rs_per_acre: 0, p10_total_profit_lkr: -5000, p90_total_profit_lkr: 0 },

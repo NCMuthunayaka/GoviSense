@@ -225,7 +225,11 @@ class DigitalFarmerCardWidget extends StatelessWidget {
                       style: TextStyle(color: Colors.white70, fontSize: 9),
                     ),
                     LocalizedText(
-                      '${profile.totalLandAcres > 0 ? profile.totalLandAcres : "Not provided"} Ac (${profile.isRainfed ? "Rainfed" : "Irrigated"})',
+                      '${profile.totalLandAcres > 0 ? profile.totalLandAcres : "Not provided"} Ac (${profile.isRainfed == null
+                          ? "Water source unknown"
+                          : profile.isRainfed == true
+                          ? "Rainfed"
+                          : "Irrigated"})',
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 11,
@@ -242,8 +246,8 @@ class DigitalFarmerCardWidget extends StatelessWidget {
                       style: TextStyle(color: Colors.white70, fontSize: 9),
                     ),
                     LocalizedText(
-                      profile.soilPh > 0
-                          ? '${profile.soilPh.toStringAsFixed(1)} pH'
+                      profile.soilPh != null
+                          ? '${profile.soilPh!.toStringAsFixed(1)} pH'
                           : 'Not provided',
                       style: const TextStyle(
                         color: AppTheme.accent,

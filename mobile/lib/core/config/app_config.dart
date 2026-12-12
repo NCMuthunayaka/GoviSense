@@ -69,6 +69,8 @@ class AppConfig {
   static Future<void> init() async {
     // A bad build-time production address must fail before any request runs.
     _activeBaseUrl = validateBaseUrl(defaultUrl);
+    // An explicit launch target must not be overridden by an old debug setting.
+    if (_explicitUrl.trim().isNotEmpty || isLocalEnv) return;
     if (!canOverrideApiBaseUrl) return;
     try {
       final prefs = await SharedPreferences.getInstance();

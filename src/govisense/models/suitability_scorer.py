@@ -10,7 +10,7 @@ Scoring approach
    - rainfed_ok: if area is rainfed, crop must support rainfed cultivation
 
 2. Soft score (0–100):
-   Component weights (drop soil if no pH data → lower confidence):
+   Component weights (exclude unknown factors and lower confidence):
      water : 0.35
      temp  : 0.20
      soil  : 0.25  (omitted if soil_ph missing → redistribute equally)
@@ -18,6 +18,8 @@ Scoring approach
 
 Each component uses score_range() which gives 100 inside the optimal band
 and linearly decreases to 0 at the absolute min/max.
+Missing weights are redistributed equally across available factors. If none
+are available, the internal score is zero and the API marks it unassessed.
 """
 
 from __future__ import annotations
@@ -209,76 +211,47 @@ class SuitabilityScorer:
         # ----------------------------------------------------------------
         # Soft scoring
         # ----------------------------------------------------------------
-        zone = str(conditions.get("zone", "dry")) if (conditions := area_conditions) else "dry"
-        soil_ph: Optional[float] = conditions.get("soil_ph")
-        rainfall_mm: float = float(conditions.get("annual_rainfall_mm", 1200))
-        avg_temp_c: float = float(conditions.get("avg_temp_c", 28))
-        water_available: float = float(
-            conditions.get("water_mm_available", rainfall_mm * 0.65)  # ~65% of annual in season
-        )
-
-        # Water score: compare available water against crop's seasonal water need
-        # Optimal band: [water_need × 0.9, water_need × 1.5], min=need × 0.4, max=need × 2.5
-        water_need = crop.water_mm_season
-        water_score = score_range(
-            water_available,
-            opt_low=water_need * 0.9,
-            opt_high=water_need * 1.5,
-            min_val=water_need * 0.4,
-            max_val=water_need * 2.5,
-        )
-        reasons.append(f"Water score: {water_score:.0f}/100 (available={water_available:.0f}mm, need={water_need}mm)")
-
-        # Temp score
-        temp_score = score_range(
-            avg_temp_c,
-            opt_low=crop.temp_opt_low_c,
-            opt_high=crop.temp_opt_high_c,
-            min_val=crop.temp_min_c,
-            max_val=crop.temp_max_c,
-        )
-        reasons.append(f"Temp score: {temp_score:.0f}/100 (temp={avg_temp_c}°C, opt={crop.temp_opt_low_c}–{crop.temp_opt_high_c}°C)")
-
-        # Soil score (skip if unknown)
-        soil_score: Optional[float] = None
+        conditions = area_conditions
+        scores = {}
+        soil_ph = conditions.get("soil_ph")
+        rainfall = conditions.get("annual_rainfall_mm")
+        water = conditions.get("water_mm_available")
+        if water is None and rainfall is not None:
+            water = float(rainfall) * 0.65
+            reasons.append("Seasonal water estimated as 65% of supplied annual rainfall; irrigation volume not measured")
+        temperature = conditions.get("avg_temp_c")
+        zone = conditions.get("zone")
+        if water is not None:
+            need = crop.water_mm_season
+            scores["water"] = score_range(float(water), opt_low=need * 0.9,
+                opt_high=need * 1.5, min_val=need * 0.4, max_val=need * 2.5)
+            reasons.append(f"Water score: {scores['water']:.0f}/100 (available={water:.0f}mm, need={need}mm)")
+        else:
+            reasons.append("Water quantity unknown; water suitability not verified")
+        if temperature is not None:
+            scores["temp"] = score_range(float(temperature), opt_low=crop.temp_opt_low_c,
+                opt_high=crop.temp_opt_high_c, min_val=crop.temp_min_c, max_val=crop.temp_max_c)
+            reasons.append(f"Temp score: {scores['temp']:.0f}/100 (temp={temperature}?C)")
+        else:
+            reasons.append("Temperature unknown; temperature term excluded")
         if soil_ph is not None:
-            soil_score = score_range(
-                soil_ph,
-                opt_low=crop.soil_ph_min,
-                opt_high=crop.soil_ph_max,
-                min_val=crop.soil_ph_min - 1.0,
-                max_val=crop.soil_ph_max + 1.0,
-            )
-            reasons.append(f"Soil pH score: {soil_score:.0f}/100 (pH={soil_ph}, range={crop.soil_ph_min}–{crop.soil_ph_max})")
+            scores["soil"] = score_range(soil_ph, opt_low=crop.soil_ph_min,
+                opt_high=crop.soil_ph_max, min_val=crop.soil_ph_min - 1,
+                max_val=crop.soil_ph_max + 1)
+            reasons.append(f"Soil pH score: {scores['soil']:.0f}/100 (pH={soil_ph})")
         else:
-            reasons.append("Soil pH: unknown — soil term dropped, confidence lowered")
-
-        # Zone score: 100 if compatible, 40 if not (partial—some crops tolerate outside zone)
-        compat_zones = _ZONE_COMPAT.get(crop_id, ["dry", "intermediate", "wet"])
-        zone_score = 100.0 if zone in compat_zones else 40.0
-        reasons.append(f"Zone score: {zone_score:.0f}/100 (area={zone}, compatible={compat_zones})")
-
-        # Weighted composite
-        if soil_score is not None:
-            weights = self.WEIGHTS.copy()
-            final_score = (
-                weights["water"] * water_score
-                + weights["temp"] * temp_score
-                + weights["soil"] * soil_score
-                + weights["zone"] * zone_score
-            )
-            confidence = "high"
+            reasons.append("Soil pH: unknown; soil suitability not verified; soil term excluded")
+        if zone is not None:
+            scores["zone"] = 100.0 if zone in _ZONE_COMPAT.get(crop_id, ["dry", "intermediate", "wet"]) else 40.0
+            reasons.append(f"Zone score: {scores['zone']:.0f}/100 (area={zone})")
         else:
-            # Redistribute the soil weight equally across remaining three
-            w_water = self.WEIGHTS["water"] + self.WEIGHTS["soil"] / 3
-            w_temp  = self.WEIGHTS["temp"]  + self.WEIGHTS["soil"] / 3
-            w_zone  = self.WEIGHTS["zone"]  + self.WEIGHTS["soil"] / 3
-            final_score = (
-                w_water * water_score
-                + w_temp  * temp_score
-                + w_zone  * zone_score
-            )
-            confidence = "medium"
+            reasons.append("Agro-climatic zone unknown; zone term excluded")
+        # Missing terms are never replaced with invented observations.
+        extra = sum(v for k, v in self.WEIGHTS.items() if k not in scores)
+        final_score = sum((self.WEIGHTS[k] + extra / len(scores)) * v for k, v in scores.items()) if scores else 0.0
+        confidence = "high" if len(scores) == 4 else "medium" if len(scores) == 3 else "low"
+        if not scores:
+            reasons.append("Insufficient evidence for a suitability score; allocation paused")
 
         final_score = round(min(100.0, max(0.0, final_score)), 1)
         if not planting_window_fits:

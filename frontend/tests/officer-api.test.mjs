@@ -378,7 +378,11 @@ test("backend domain identifiers are distinct from login/user identifiers", asyn
 
 test("a missing farmer ID is omitted instead of generated in recommendations", async () => {
   globalThis.fetch = async (input) => {
-    assert.equal(new URL(input).searchParams.has("farmer_id"), false)
+    const params = new URL(input).searchParams
+    for (const key of ["farmer_id", "soil_ph", "land_ha", "district", "zone", "is_rainfed", "planting_month"]) {
+      assert.equal(params.has(key), false, `${key} must remain unknown`)
+    }
+    assert.equal(params.get("conditions_confirmed"), "false")
     return Response.json({ top3: [] })
   }
   await api.fetchFarmerTop3({})

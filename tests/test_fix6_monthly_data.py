@@ -58,7 +58,8 @@ def test_model_responses_include_db_fallback():
     assert "is_demo" in f_res
 
     # 2. Farmer top 3
-    t_res = farmer_top3_recommendations()
+    t_res = farmer_top3_recommendations(district="Anuradhapura", current_month=11, land_ha=1,
+        water_source="canal_tank", water_reliability="reliable", conditions_confirmed=True)
     assert "db_fallback" in t_res
     assert isinstance(t_res["db_fallback"], bool)
     assert "data_quality" in t_res

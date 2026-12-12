@@ -90,11 +90,12 @@ export function mapApiCropToCropItem(raw: any, _landAcres: number): CropItem {
     plantWindow: raw.planting_window ? localized(raw.planting_window) : unavailable,
     harvestWindow: raw.harvest_period ? localized(raw.harvest_period) : unavailable,
     maturityDays: finite(raw.growing_duration_days) ?? 0,
-    fitBadge: fit === null ? unavailable : localized(`${Math.round(fit)}% agronomic match`),
+    fitBadge: raw.suitability_score_available === false ? localized("Fit not assessed")
+      : fit === null ? unavailable : localized(`${Math.round(fit)}% ${raw.recommendation_level === "preliminary" ? "partial fit" : "agronomic match"}`),
     confidence: raw.forecast_unavailable_reason === "stale_observations" ? "Outdated"
       : confidence === "high" ? "High" : confidence === "medium" ? "Medium" : "Low",
     provenance: raw.source_note || "Estimate; source unavailable",
-    fieldTip: localized([...(raw.suitability_reasons || []), ...(raw.forecast_assumptions || [])].join(". ") || "Further field information is needed"),
+    fieldTip: localized([raw.message, ...(raw.suitability_reasons || []), ...(raw.forecast_assumptions || [])].filter(Boolean).join(". ") || "Further field information is needed"),
     soilRequirement: raw.soil_requirement ? localized(raw.soil_requirement) : unavailable,
     expectedYieldPerAcre: yieldPerHa === null ? unavailable : localized(`${Math.round(yieldPerHa * 1000 * 0.404686).toLocaleString()} kg / acre (catalog estimate)`),
     estimatedCostPerAcre: cost === null ? unavailable : localized(`Rs ${Math.round(cost).toLocaleString()} / acre (catalog estimate)`),

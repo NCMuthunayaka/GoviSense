@@ -8,6 +8,8 @@ from govisense.api.main import farmer_top3
 
 def test_farmer_top3_endpoint_returns_required_fields():
     data = farmer_top3(
+        district="Anuradhapura", water_source="canal_tank",
+        water_reliability="reliable", conditions_confirmed=True,
         farmer_id="ANU-FARMER-001",
         season="Maha",
         land_ha=3.0,
@@ -67,6 +69,8 @@ def test_farmer_top3_endpoint_returns_required_fields():
 def test_farmer_top3_handles_rainfed_filtering():
     # Rainfed area filters out crops requiring irrigation (e.g. big_onion, tomato)
     data = farmer_top3(
+        district="Anuradhapura", water_source="rainfall",
+        water_reliability="reliable", conditions_confirmed=True,
         farmer_id="ANU-FARMER-RAINFED",
         season="Maha",
         land_ha=2.0,

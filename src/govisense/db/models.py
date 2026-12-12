@@ -334,6 +334,7 @@ class FarmerProfileModel(Base):
     irrigation_code: Mapped[str] = mapped_column(String(30), ForeignKey("irrigation_types.irrigation_code"), nullable=False)
     soil_code: Mapped[Optional[str]] = mapped_column(String(30), ForeignKey("soil_types.soil_code"), nullable=True)
     soil_ph: Mapped[Optional[Union[Decimal, float]]] = mapped_column(Numeric(3, 1), nullable=True)
+    farm_conditions: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     consent_given: Mapped[bool] = mapped_column(Boolean, nullable=False)
     consent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
     lang_code: Mapped[str] = mapped_column(String(10), ForeignKey("languages.lang_code"), nullable=False, default="si")
@@ -383,6 +384,7 @@ class FarmerProfileModel(Base):
             "soil_code": self.soil_code,
             "soil_type": self.soil_type,
             "soil_ph": float(self.soil_ph) if self.soil_ph is not None else None,
+            **(self.farm_conditions or {}),
             "consent_given": bool(self.consent_given),
             "consent_at": self.consent_at.isoformat() if hasattr(self.consent_at, "isoformat") else str(self.consent_at),
             "lang_code": self.lang_code,

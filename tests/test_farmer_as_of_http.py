@@ -29,7 +29,9 @@ def test_invalid_month_is_422(client, month):
 
 @pytest.mark.parametrize("reference", ["2026-06-15", "2026-11-10", "2026-01-15"])
 def test_date_drives_season_filter_and_is_echoed(client, reference):
-    response = client.get('/api/farmer/top3', params={"as_of": reference})
+    response = client.get('/api/farmer/top3', params={"as_of": reference, "planting_month": int(reference[5:7]),
+        "district": "Anuradhapura", "land_ha": 1, "water_source": "canal_tank",
+        "water_reliability": "reliable", "conditions_confirmed": True, "soil_ph": 6.5})
     assert response.status_code == 200
     body = response.json()
     month = int(reference[5:7])

@@ -6,6 +6,12 @@ import pytest
 from govisense.models.suitability_scorer import SuitabilityScorer, score_range
 
 
+@pytest.fixture(autouse=True, scope="module")
+def isolate_test_database():
+    """Pure scorer tests require no database."""
+    yield
+
+
 def test_score_range_trapezoid():
     # opt: 20-30, min: 10, max: 40
     # Exactly inside optimal range -> 100.0

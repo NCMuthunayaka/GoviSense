@@ -69,6 +69,7 @@ class FarmerRepository extends ChangeNotifier {
   bool get isLiveConnected => _isLiveConnected;
   bool get isUsingOfflineFallback => !_isLiveConnected;
   RecommendationBatch? get recommendationMeta => _lastBatch;
+  String? get profileSaveError => _apiService.lastProfileSaveError;
   List<PlantingReport> get pendingReports =>
       _reports.where((r) => r.status != 'verified').toList();
 
@@ -113,7 +114,6 @@ class FarmerRepository extends ChangeNotifier {
       name: user.name ?? '',
       district: user.district ?? '',
       totalLandAcres: 0,
-      soilPh: 6.5,
     );
     _crops = <CropItem>[];
     _supportedCrops = [];
@@ -210,6 +210,9 @@ class FarmerRepository extends ChangeNotifier {
     String? pseudonymousId,
     double? totalLandAcres,
   }) {
+    if (pseudonymousId != null && pseudonymousId != _profile.farmerId) {
+      resetToGuest();
+    }
     final effName = (fullName != null && fullName.isNotEmpty)
         ? fullName
         : (username.isNotEmpty ? username : _profile.name);
@@ -222,27 +225,31 @@ class FarmerRepository extends ChangeNotifier {
       district: effDist,
       division: _profile.division,
       totalLandAcres: totalLandAcres ?? _profile.totalLandAcres,
-      soilPh: (_profile.soilPh >= 5.0 && _profile.soilPh <= 8.0)
-          ? _profile.soilPh
-          : 6.5,
       lastSyncTime: 'Just now',
     );
     notifyListeners();
     unawaited(restoreOfflineState().then((_) => refreshReportHistory()));
-    unawaited(loadSavedProfile());
-    refreshRecommendations();
+    unawaited(refreshRecommendations());
     refreshAlerts();
     refreshMarketPrices();
   }
 
   /// Loads saved farmer profile from GET /api/farmer/profile instead of relying on defaults.
-  Future<void> loadSavedProfile() async {
-    if (_profile.farmerId.isEmpty) return;
+  Future<void>? _profileLoad;
+  bool _profileLoaded = false;
+
+  Future<void> loadSavedProfile() {
+    if (_profileLoaded || _profile.farmerId.isEmpty) return Future.value();
+    return _profileLoad ??= _loadSavedProfile().whenComplete(
+      () => _profileLoad = null,
+    );
+  }
+
+  Future<void> _loadSavedProfile() async {
+    final farmerId = _profile.farmerId;
     try {
-      final saved = await _apiService.getFarmerProfile(
-        farmerId: _profile.farmerId,
-      );
-      if (saved == null) return;
+      final saved = await _apiService.getFarmerProfile(farmerId: farmerId);
+      if (saved == null || _disposed || farmerId != _profile.farmerId) return;
       final ha = (saved['total_land_ha'] as num?)?.toDouble();
       final acres = ha != null && ha > 0
           ? double.parse((ha * 2.47105).toStringAsFixed(2))
@@ -266,12 +273,18 @@ class FarmerRepository extends ChangeNotifier {
         division: (div != null && div.isNotEmpty) ? div : null,
         totalLandAcres: acres,
         isRainfed: irr.isNotEmpty ? irr == 'rainfed' : null,
-        soilPh: (ph != null && ph >= 5.0 && ph <= 8.0) ? ph : null,
+        soilPh: (ph != null && ph >= 0 && ph <= 14) ? ph : null,
+        clearSoilPh: ph == null,
+        waterSource: saved['water_source'] as String?,
+        waterReliability: saved['water_reliability'] as String?,
+        plantingMonth: saved['planting_month'] as int?,
+        soilType: (saved['soil_code'] ?? saved['soil_type']) as String?,
+        clearSoilType: saved['soil_type'] == null,
+        conditionsConfirmed: saved['conditions_confirmed'] == true,
         lastSyncTime: 'Profile synced',
       );
-      if (_disposed) return;
+      _profileLoaded = true;
       notifyListeners();
-      unawaited(refreshRecommendations());
     } catch (_) {}
   }
 
@@ -282,6 +295,9 @@ class FarmerRepository extends ChangeNotifier {
     _offlineHydrated = false;
     _hydrationFuture = null;
     _lastBatch = null;
+    _profileLoad = null;
+    _profileLoaded = false;
+    _recommendationGeneration++;
     _initData();
     notifyListeners();
   }
@@ -349,46 +365,86 @@ class FarmerRepository extends ChangeNotifier {
   }
 
   /// Updates farmer profile parcel conditions, persists them to server, and recalibrates recommendations
-  Future<void> updateProfile({
+  Future<bool> updateProfile({
     double? totalLandAcres,
     bool? isRainfed,
     double? soilPh,
+    String? waterSource,
+    String? waterReliability,
+    int? plantingMonth,
+    String? soilType,
+    bool? conditionsConfirmed,
+    bool clearSoilPh = false,
+    bool clearSoilType = false,
     String? district,
     String? division,
     bool? consentGiven,
     String? language,
   }) async {
-    if (consentGiven != null) _profileConsentGiven = consentGiven;
-    if (language != null && language.isNotEmpty) _profileLanguage = language;
-    _profile = _profile.copyWith(
+    final nextConsent = consentGiven ?? _profileConsentGiven;
+    final nextLanguage = language != null && language.isNotEmpty
+        ? language
+        : _profileLanguage;
+    final updated = _profile.copyWith(
       totalLandAcres: totalLandAcres,
       isRainfed: isRainfed,
       soilPh: soilPh,
+      clearSoilPh: clearSoilPh,
+      clearSoilType: clearSoilType,
+      soilType: soilType,
+      waterSource: waterSource,
+      waterReliability: waterReliability,
+      plantingMonth: plantingMonth,
+      conditionsConfirmed: conditionsConfirmed,
       district: district,
       division: division,
       lastSyncTime: 'Just now',
     );
-    notifyListeners();
-    await _apiService.saveFarmerProfile(
-      _profile,
-      consentGiven: _profileConsentGiven,
-      language: _profileLanguage,
+    final saved = await _apiService.saveFarmerProfile(
+      updated,
+      consentGiven: nextConsent,
+      language: nextLanguage,
     );
+    if (!saved) return false;
+    if (_disposed || updated.farmerId != _profile.farmerId) return false;
+    _profileConsentGiven = nextConsent;
+    _profileLanguage = nextLanguage;
+    _profile = updated;
+    _profileLoaded = true;
     await refreshRecommendations();
+    return true;
   }
+
+  int _recommendationGeneration = 0;
 
   /// Queries the live FastAPI backend (/api/farmer/top3).
   Future<void> refreshRecommendations() async {
+    final generation = ++_recommendationGeneration;
     _isLoadingApi = true;
+    _crops = [];
+    _lastBatch = null;
     notifyListeners();
 
     try {
+      if (!_profileLoaded) await loadSavedProfile();
+      if (_disposed || generation != _recommendationGeneration) return;
       try {
         _supportedCrops = await _apiService.getSupportedCropCatalog();
       } catch (_) {
         _supportedCrops = [];
       }
+      if (_disposed || generation != _recommendationGeneration) return;
+      if (!_profile.setupComplete) {
+        _lastBatch = const RecommendationBatch(
+          crops: [],
+          dataAvailable: false,
+          setupRequired: true,
+          message: 'Enter and confirm your farm details first. Recommendations will use the details you save.',
+        );
+        return;
+      }
       final liveCrops = await _apiService.getTop3Recommendations(_profile);
+      if (_disposed || generation != _recommendationGeneration) return;
       _lastBatch = _apiService.lastRecommendationBatch;
       if (_lastBatch != null && !_lastBatch!.dataAvailable) {
         _crops = <CropItem>[];
@@ -397,16 +453,23 @@ class FarmerRepository extends ChangeNotifier {
         _crops = liveCrops;
         _isLiveConnected = true;
         if (!_disposed) unawaited(syncAllPending());
+      } else if (_lastBatch != null) {
+        _crops = [];
+        _isLiveConnected = true;
       } else {
         _crops = <CropItem>[];
         _isLiveConnected = false;
       }
     } catch (_) {
-      _crops = <CropItem>[];
-      _isLiveConnected = false;
+      if (generation == _recommendationGeneration) {
+        _crops = <CropItem>[];
+        _isLiveConnected = false;
+      }
     } finally {
-      _isLoadingApi = false;
-      notifyListeners();
+      if (generation == _recommendationGeneration) {
+        _isLoadingApi = false;
+        notifyListeners();
+      }
     }
   }
 

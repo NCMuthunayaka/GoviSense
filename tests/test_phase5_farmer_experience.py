@@ -41,6 +41,8 @@ def setup_models():
 def test_farmer_top3_allocator_and_stop_rule():
     """Verify farmer top-3 returns allocated hectares, expected yield, and stop rule flag."""
     res = farmer_top3(
+        district="Anuradhapura", water_source="canal_tank",
+        water_reliability="reliable", conditions_confirmed=True,
         farmer_id="FARMER-TEST-99",
         season="Maha",
         land_ha=2.5,

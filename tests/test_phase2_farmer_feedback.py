@@ -20,6 +20,8 @@ from govisense.feedback.planting_reports import PlantingReport, PlantingReportSt
 
 def test_farmer_top3_rich_advisor_metadata():
     res = farmer_top3(
+        district="Anuradhapura", water_source="canal_tank",
+        water_reliability="reliable", conditions_confirmed=True,
         farmer_id="FARMER-TEST-001",
         season="Yala",
         land_ha=2.5,
@@ -68,6 +70,8 @@ def test_farmer_top3_oversupply_stop_rule_triggers_warning():
     )
 
     res = farmer_top3(
+        district="Anuradhapura", water_source="canal_tank",
+        water_reliability="reliable", conditions_confirmed=True,
         farmer_id="FARMER-TEST-002",
         season="Maha",
         land_ha=2.0,

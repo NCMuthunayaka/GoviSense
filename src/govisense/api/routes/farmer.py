@@ -11,11 +11,12 @@ import logging
 import math
 import pandas as pd
 from datetime import date, datetime, timezone
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 
 from govisense.api.deps import get_db, require_farmer, get_optional_current_user
 from govisense.config import settings
@@ -23,7 +24,6 @@ from govisense.db.lookups import (
     normalize_irrigation_code,
     normalize_lang_code,
     normalize_soil_code,
-    resolve_district_id,
     resolve_division_id,
 )
 from govisense.db.session import get_session
@@ -31,6 +31,7 @@ from govisense.db.models import (
     FarmerProfileModel,
     PlantingReportModel,
     HarvestReportModel,
+    DistrictModel,
 )
 from govisense.feedback.planting_reports import PlantingReportStore
 from govisense.models.suitability_scorer import SuitabilityScorer
@@ -68,13 +69,17 @@ report_store = PlantingReportStore()
 
 class FarmerProfileCreateOrUpdate(BaseModel):
     pseudonymous_id: str
-    district: str = "Anuradhapura"
+    district: str = Field(..., min_length=1)
     divisional_secretariat: Optional[str] = None
     total_land_ha: float = Field(..., gt=0.0, le=100.0)
-    irrigation_type: str = "irrigated"
+    irrigation_type: Literal["rainfed", "irrigated", "major_irrigation", "minor_tank", "agro_well"]
     irrigation_subtype: Optional[str] = None
     soil_type: Optional[str] = None
-    soil_ph: Optional[float] = None
+    soil_ph: Optional[float] = Field(None, ge=0, le=14)
+    water_source: Optional[Literal["rainfall", "canal_tank", "well", "other"]] = None
+    water_reliability: Optional[Literal["reliable", "limited", "uncertain"]] = None
+    planting_month: Optional[int] = Field(None, ge=1, le=12)
+    conditions_confirmed: bool = False
     consent_given: bool = True
     language: str = "si"
 
@@ -120,6 +125,9 @@ def farmer_top3_recommendations(
     avg_temp_c: Optional[float] = Query(None, ge=-20, le=60),
     zone: Optional[str] = Query(None),
     water_source: Optional[str] = Query(None),
+    water_reliability: Optional[str] = Query(None),
+    water_mm_available: Optional[float] = Query(None, ge=0, le=10000),
+    conditions_confirmed: bool = Query(False),
     as_of: Optional[date] = Query(None),
     db: Any = Depends(get_db),
     current_user: Optional[Dict[str, Any]] = Depends(get_optional_current_user),
@@ -151,8 +159,29 @@ def farmer_top3_recommendations(
         "planting_month": eff_month,
     }
 
-    eff_district = district if isinstance(district, str) else "Anuradhapura"
-    eff_irrigation = irrigation_type if isinstance(irrigation_type, str) else "irrigated"
+    # No farm-specific result until the farmer explicitly confirms the essentials.
+    # Old profiles may contain values silently inserted by earlier clients.
+    missing = []
+    supplied_land = land_ha if isinstance(land_ha, (int, float)) else land_area_ha
+    for name, present in (
+        ("district", isinstance(district, str) and bool(district.strip())),
+        ("land_ha", isinstance(supplied_land, (int, float)) and supplied_land > 0),
+        ("planting_month", bool(explicit_months)),
+        ("water_source", water_source in ("rainfall", "canal_tank", "well", "other")),
+        ("water_reliability", water_reliability in ("reliable", "limited", "uncertain")),
+        ("conditions_confirmed", conditions_confirmed is True),
+    ):
+        if not present:
+            missing.append(name)
+    if missing:
+        return {**date_metadata, "top3": [], "data_available": False,
+                "recommendation_level": "general", "setup_required": True,
+                "missing_inputs": missing, "source_type": "crop_requirements_catalog",
+                "message": "Complete and confirm Farm setup to receive recommendations. No farm conditions have been assumed.",
+                "general_suggestions": list_farmer_crop_catalog()["crops"]}
+
+    eff_district = district.strip()
+    eff_irrigation = "rainfed" if water_source == "rainfall" else "irrigated"
     season_year = reference_date.year
     default_season = (f"Maha {season_year}/{season_year + 1}" if eff_month >= 9 else
                       f"Maha {season_year - 1}/{season_year}" if eff_month <= 2 else f"Yala {season_year}")
@@ -161,32 +190,53 @@ def farmer_top3_recommendations(
         current_user.get("pseudonymous_id") if isinstance(current_user, dict) else None
     )
     eff_farmer_id = farmer_id if isinstance(farmer_id, str) else (user_pid or "LK-AP-DEFAULT")
-    eff_land = land_ha if isinstance(land_ha, (int, float)) else (land_area_ha if isinstance(land_area_ha, (int, float)) else 1.0)
+    eff_land = supplied_land
     if not math.isfinite(eff_land) or eff_land <= 0:
         raise HTTPException(status_code=422, detail="Land area must be finite and positive")
-    eff_rainfed = is_rainfed if isinstance(is_rainfed, bool) else (eff_irrigation.lower() == "rainfed")
+    eff_rainfed = eff_irrigation == "rainfed"
 
     area_conditions = {
         "farmer_id": eff_farmer_id,
         "district": eff_district,
-        "divisional_secretariat": divisional_secretariat if isinstance(divisional_secretariat, str) else "Nuwaragam Palatha Central",
+        "divisional_secretariat": divisional_secretariat if isinstance(divisional_secretariat, str) else None,
         "soil_ph": soil_ph if isinstance(soil_ph, (int, float)) else None,
-        "soil_type": soil_type if isinstance(soil_type, str) else "Reddish Brown Earth (RBE)",
+        "soil_type": soil_type if isinstance(soil_type, str) else None,
         "irrigation_type": eff_irrigation,
-        "irrigation_subtype": irrigation_subtype if isinstance(irrigation_subtype, str) else "major_irrigation",
+        "irrigation_subtype": irrigation_subtype if isinstance(irrigation_subtype, str) else None,
         "is_rainfed": eff_rainfed,
         "current_month": eff_month,
         "planting_month": eff_month,
         "season": eff_season,
-        "annual_rainfall_mm": annual_rainfall_mm if isinstance(annual_rainfall_mm, (int, float)) else 1100.0,
-        "avg_temp_c": avg_temp_c if isinstance(avg_temp_c, (int, float)) else 28.0,
-        "zone": zone if isinstance(zone, str) else "dry",
+        "annual_rainfall_mm": annual_rainfall_mm if isinstance(annual_rainfall_mm, (int, float)) else None,
+        "water_mm_available": water_mm_available if isinstance(water_mm_available, (int, float)) else None,
+        "avg_temp_c": avg_temp_c if isinstance(avg_temp_c, (int, float)) else None,
+        "zone": zone if isinstance(zone, str) else None,
         "total_land_ha": eff_land,
     }
 
-    assumed_inputs = [name for name, value in (("annual_rainfall_mm", annual_rainfall_mm),
-        ("avg_temp_c", avg_temp_c), ("soil_ph", soil_ph), ("zone", zone),
-        ("irrigation_type", irrigation_type)) if not isinstance(value, (str, int, float))]
+    missing_evidence = [name for name in ("annual_rainfall_mm", "avg_temp_c", "soil_ph", "zone")
+                        if area_conditions[name] is None]
+    if water_reliability != "reliable":
+        missing_evidence.append("reliable_water_supply")
+    # A source/reliability answer is not a measured seasonal water quantity.
+    if area_conditions["water_mm_available"] is None:
+        missing_evidence.append("seasonal_water_quantity")
+    assumed_inputs = []
+    advisory_metadata = {
+        "recommendation_level": "preliminary" if missing_evidence else "personalised",
+        "setup_required": False, "missing_inputs": missing_evidence,
+        "suitability_score_available": any(area_conditions[k] is not None for k in
+            ("soil_ph", "annual_rainfall_mm", "water_mm_available", "avg_temp_c", "zone")),
+        "input_sources": {k: "farmer_reported" for k in
+                          ("district", "land_ha", "planting_month", "water_source", "water_reliability")},
+        "message": ("Preliminary recommendations. " if missing_evidence else "Personalised recommendations based on supplied farm conditions. ") +
+            ("Soil suitability not verified. " if area_conditions["soil_ph"] is None else "Soil pH is farmer-reported. ") +
+            ("Water quantity and any missing climate conditions are not verified; missing factors are excluded from scoring."
+             if missing_evidence else "Measurements are farmer-reported, not independently verified."),
+    }
+    advisory_metadata["input_sources"].update({k: "supplied_measurement" for k in
+        ("soil_ph", "annual_rainfall_mm", "water_mm_available", "avg_temp_c", "zone")
+        if area_conditions[k] is not None})
     ranking = suitability_scorer.rank_crops(area_conditions)
     d_ver = compute_data_version()
     m_ver = compute_model_version()
@@ -197,6 +247,7 @@ def farmer_top3_recommendations(
     if not ranking:
         return {
             **date_metadata,
+            **advisory_metadata,
             "run_id": run_id,
             "data_version": d_ver,
             "model_version": m_ver,
@@ -224,7 +275,7 @@ def farmer_top3_recommendations(
     for scored_crop in ranking:
         crop_id = scored_crop.crop_id
         fit_score = scored_crop.score_0_100
-        confidence_badge = "low" if assumed_inputs or scored_crop.confidence == "low" else "medium"
+        confidence_badge = "low" if missing_evidence or scored_crop.confidence == "low" else "medium"
 
         req = all_reqs.get(crop_id)
         if req is None:
@@ -348,6 +399,7 @@ def farmer_top3_recommendations(
             "fit_score": fit_score,
             "confidence_badge": "low" if forecast_reason else confidence_badge,
             "assumed_inputs": assumed_inputs,
+            **advisory_metadata,
             "forecast_unavailable_reason": forecast_reason,
             "model_cutoff": forecast_cutoff,
             "data_age_days": forecast_age,
@@ -423,6 +475,7 @@ def farmer_top3_recommendations(
 
     return {
         **date_metadata,
+        **advisory_metadata,
         "run_id": f"RUN-{g_commit[:7]}",
         "data_version": d_ver,
         "model_version": m_ver,
@@ -517,17 +570,30 @@ def upsert_farmer_profile(
     Create or update a pseudonymous farmer profile.
     Strictly forbids storing name, NIC, phone, or GPS coordinates.
     """
+    if payload.conditions_confirmed and not all((payload.water_source, payload.water_reliability, payload.planting_month)):
+        raise HTTPException(status_code=422, detail="Confirmed farm setup requires water source, reliability and planting month")
     existing = (
         db.query(FarmerProfileModel)
         .filter(FarmerProfileModel.pseudonymous_id == payload.pseudonymous_id)
         .first()
     )
     now = datetime.now(timezone.utc)
-    dist_id = resolve_district_id(db, payload.district)
+    district_row = db.query(DistrictModel).filter(
+        func.lower(DistrictModel.name) == payload.district.strip().lower()
+    ).first()
+    if district_row is None:
+        raise HTTPException(status_code=422, detail="Choose a supported district; location cannot be assumed")
+    dist_id = district_row.district_id
     div_id = resolve_division_id(db, dist_id, payload.divisional_secretariat)
     irr_code = normalize_irrigation_code(payload.irrigation_type, payload.irrigation_subtype)
+    if payload.water_source:
+        irr_code = {"rainfall": "rainfed", "well": "agro_well"}.get(payload.water_source, "irrigated")
     soil_code = normalize_soil_code(payload.soil_type)
     lang_code = normalize_lang_code(payload.language)
+    farm_conditions = {"water_source": payload.water_source,
+                       "water_reliability": payload.water_reliability,
+                       "planting_month": payload.planting_month,
+                       "conditions_confirmed": payload.conditions_confirmed}
 
     if existing:
         existing.district_id = dist_id
@@ -536,6 +602,7 @@ def upsert_farmer_profile(
         existing.irrigation_code = irr_code
         existing.soil_code = soil_code
         existing.soil_ph = payload.soil_ph
+        existing.farm_conditions = farm_conditions
         existing.lang_code = lang_code
         existing.consent_given = payload.consent_given
         db.commit()
@@ -549,6 +616,7 @@ def upsert_farmer_profile(
             irrigation_code=irr_code,
             soil_code=soil_code,
             soil_ph=payload.soil_ph,
+            farm_conditions=farm_conditions,
             consent_given=payload.consent_given,
             consent_at=now,
             lang_code=lang_code,

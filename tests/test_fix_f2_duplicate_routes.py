@@ -70,6 +70,8 @@ def test_farmer_top3_real_a1_and_a2_output():
     from govisense.api.routes.farmer import farmer_top3_recommendations
 
     res = farmer_top3_recommendations(
+        district="Anuradhapura", water_source="canal_tank",
+        water_reliability="reliable", conditions_confirmed=True,
         farmer_id="FARMER-REAL-TEST",
         season="Yala",
         land_ha=2.5,

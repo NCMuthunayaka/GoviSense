@@ -26,6 +26,8 @@ def test_demand_estimator_failure_raises_503():
     with patch("govisense.api.routes.farmer.demand_estimator.estimate", side_effect=RuntimeError("DOA demand feed unavailable")):
         with pytest.raises(HTTPException) as exc_info:
             farmer_top3_recommendations(
+                district="Anuradhapura", water_source="canal_tank",
+                water_reliability="reliable", conditions_confirmed=True,
                 farmer_id="FARMER-TEST-503",
                 season="Maha",
                 land_ha=2.0,
@@ -58,6 +60,8 @@ def test_no_mock_multipliers_on_model_missing():
     rather than applying 0.85/1.50 static multipliers or 0.15*sin() loops.
     """
     res = farmer_top3_recommendations(
+        district="Anuradhapura", water_source="canal_tank",
+        water_reliability="reliable", conditions_confirmed=True,
         farmer_id="FARMER-UNMODELED",
         season="Maha",
         land_ha=2.0,

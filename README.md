@@ -220,6 +220,26 @@ at `http://localhost:8000`.
 
 ### Flutter mobile app
 
+For Chrome, use the fixed browser port allowed by the backend CORS policy:
+
+```powershell
+cd mobile
+flutter pub get
+flutter run -d chrome --web-hostname=localhost --web-port=5000
+```
+
+Alternatively, run `run_farmer_app_chrome.bat` from the repository root.
+The app uses the deployed backend by default. Plain `flutter run` in Chrome
+chooses a random port, which the deployed backend may reject with a browser
+connection error. Stop the old Flutter session before relaunching on port 5000.
+To test local backend changes, start the API on port 8000 and append
+`--dart-define=API_ENV=local` to the Chrome command.
+Or, from the repository root, run `run_farmer_app_chrome.bat local` to start
+the updated local backend and then the app together. The local backend uses
+the existing configured PostgreSQL database; no second database is created.
+
+For an Android emulator with the local backend running on port 8000:
+
 ```powershell
 cd mobile
 flutter pub get

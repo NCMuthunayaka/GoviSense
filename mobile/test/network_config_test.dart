@@ -49,7 +49,13 @@ void main() {
     );
     await AppConfig.setBaseUrl('http://192.168.1.10:8000');
     await AppConfig.init();
-    expect(AppConfig.apiBaseUrl, 'http://192.168.1.10:8000');
+    const explicit = String.fromEnvironment('API_BASE_URL');
+    expect(
+      AppConfig.apiBaseUrl,
+      AppConfig.isLocalEnv || explicit.isNotEmpty
+          ? AppConfig.validateBaseUrl(AppConfig.defaultUrl)
+          : 'http://192.168.1.10:8000',
+    );
   });
 
   test('invalid saved setting falls back to the build-time address', () async {

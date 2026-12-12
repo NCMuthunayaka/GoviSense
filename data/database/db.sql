@@ -199,6 +199,7 @@ CREATE TABLE farmer_profiles (
     irrigation_code VARCHAR(30) NOT NULL REFERENCES irrigation_types(irrigation_code),
     soil_code       VARCHAR(30) REFERENCES soil_types(soil_code),
     soil_ph         NUMERIC(3,1) CHECK (soil_ph BETWEEN 0 AND 14),
+    farm_conditions JSONB,
     consent_given   BOOLEAN NOT NULL,
     consent_at      TIMESTAMPTZ NOT NULL,
     lang_code       VARCHAR(10) NOT NULL REFERENCES languages(lang_code),
